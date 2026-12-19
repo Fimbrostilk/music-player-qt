@@ -201,8 +201,9 @@ jobs:
             "platforms;android-31" \
             "build-tools;31.0.0" \
             "ndk;23.1.7779620"
-          # Keep android-31 as the compile platform so Qt 6.4.3 / Gradle 7.4 uses its tested SDK
+          # Keep android-31 and build-tools 31.0.0 so Qt 6.4.3 / Gradle 7.4 uses its exact tested SDK
           sudo find "${ANDROID_HOME}/platforms" -mindepth 1 -maxdepth 1 ! -name "android-31" -exec rm -rf {} +
+          sudo find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 ! -name "31.0.0" -exec rm -rf {} +
 
       - name: Install ninja & Qt 6.4.3 (Host + Android arm64-v8a)
         run: |
