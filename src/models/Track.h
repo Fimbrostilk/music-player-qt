@@ -49,6 +49,7 @@ struct AlbumSummary {
     QString artist;
     int year = 0;
     int trackCount = 0;
+    qint64 totalDurationMs = 0;
     QString coverPath;
 };
 

@@ -6,8 +6,10 @@
 #include "ui/VisualizerWidget.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QAudioFormat>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -38,11 +40,13 @@
 #include <QShortcut>
 #include <QSlider>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -58,6 +62,29 @@ constexpr int kColArtist = 3;
 constexpr int kColAlbum = 4;
 constexpr int kColDuration = 5;
 constexpr int kColFormat = 6;
+
+constexpr int kColAlbTitle = 0;
+constexpr int kColAlbArtist = 1;
+constexpr int kColAlbYear = 2;
+constexpr int kColAlbTracks = 3;
+constexpr int kColAlbDuration = 4;
+
+class SortKeyTableItem : public QTableWidgetItem {
+public:
+    SortKeyTableItem(const QString &text, qint64 sortValue)
+        : QTableWidgetItem(text)
+        , m_sortValue(sortValue) {}
+
+    bool operator<(const QTableWidgetItem &other) const override {
+        if (const auto *o = dynamic_cast<const SortKeyTableItem *>(&other)) {
+            return m_sortValue < o->m_sortValue;
+        }
+        return QTableWidgetItem::operator<(other);
+    }
+
+private:
+    qint64 m_sortValue = 0;
+};
 
 QIcon themeIcon(const QString &name, QStyle::StandardPixmap fallback = QStyle::SP_CustomBase) {
     QIcon icon = QIcon::fromTheme(name);
@@ -345,6 +372,25 @@ void MainWindow::setupMenus() {
                         QStringLiteral("Tarjeta de audio..."), this, &MainWindow::showAudioDeviceDialog);
 
     auto *viewMenu = menuBar()->addMenu(QStringLiteral("&Ver"));
+    auto *albumViewMenu = viewMenu->addMenu(QStringLiteral("Vista de álbumes"));
+    m_albumViewActionGroup = new QActionGroup(this);
+    m_albumViewActionGroup->setExclusive(true);
+
+    auto addAlbumViewAct = [&](const QString &label, const QString &iconName, AlbumViewMode mode) {
+        auto *act = albumViewMenu->addAction(themeIcon(iconName), label);
+        act->setCheckable(true);
+        act->setData(static_cast<int>(mode));
+        m_albumViewActionGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, mode]() {
+            setAlbumViewMode(static_cast<int>(mode));
+        });
+    };
+    addAlbumViewAct(QStringLiteral("Iconos"), QStringLiteral("view-list-icons"), AlbumViewMode::Icons);
+    addAlbumViewAct(QStringLiteral("Compacta"), QStringLiteral("view-list-text"), AlbumViewMode::Compact);
+    addAlbumViewAct(QStringLiteral("Detallada"), QStringLiteral("view-list-details"), AlbumViewMode::Details);
+    m_albumViewActionGroup->actions().first()->setChecked(true);
+
+    viewMenu->addSeparator();
     m_hideScrollBarsAction = viewMenu->addAction(QStringLiteral("Ocultar barras de desplazamiento"));
     m_hideScrollBarsAction->setCheckable(true);
     connect(m_hideScrollBarsAction, &QAction::toggled, this, &MainWindow::setScrollBarsHidden);
@@ -524,6 +570,42 @@ QWidget *MainWindow::createCenterPane() {
         m_viewHeaderLabel->setFont(f);
     }
 
+    // Dolphin-style view mode switcher (visible on Albums view)
+    m_albumViewBar = new QWidget(pane);
+    auto *albModeRow = new QHBoxLayout(m_albumViewBar);
+    albModeRow->setContentsMargins(0, 0, 0, 0);
+    albModeRow->setSpacing(2);
+
+    auto makeModeBtn = [&](const QString &iconName, const QString &tip, AlbumViewMode mode) {
+        auto *btn = new QToolButton(m_albumViewBar);
+        btn->setIcon(themeIcon(iconName, QStyle::SP_FileDialogListView));
+        btn->setToolTip(tip);
+        btn->setCheckable(true);
+        btn->setAutoRaise(true);
+        btn->setIconSize(QSize(18, 18));
+        btn->setFixedSize(30, 28);
+        connect(btn, &QToolButton::clicked, this, [this, mode]() {
+            setAlbumViewMode(static_cast<int>(mode));
+        });
+        return btn;
+    };
+
+    m_albumIconsBtn = makeModeBtn(QStringLiteral("view-list-icons"), QStringLiteral("Vista de iconos (cuadrícula)"), AlbumViewMode::Icons);
+    m_albumCompactBtn = makeModeBtn(QStringLiteral("view-list-text"), QStringLiteral("Vista compacta"), AlbumViewMode::Compact);
+    m_albumDetailsBtn = makeModeBtn(QStringLiteral("view-list-details"), QStringLiteral("Vista detallada (una línea por álbum)"), AlbumViewMode::Details);
+    m_albumIconsBtn->setChecked(true);
+
+    auto *albModeGroup = new QButtonGroup(m_albumViewBar);
+    albModeGroup->setExclusive(true);
+    albModeGroup->addButton(m_albumIconsBtn);
+    albModeGroup->addButton(m_albumCompactBtn);
+    albModeGroup->addButton(m_albumDetailsBtn);
+
+    albModeRow->addWidget(m_albumIconsBtn);
+    albModeRow->addWidget(m_albumCompactBtn);
+    albModeRow->addWidget(m_albumDetailsBtn);
+    m_albumViewBar->hide();
+
     m_searchEdit = new QLineEdit(pane);
     m_searchEdit->setPlaceholderText(QStringLiteral("Buscar canción, artista o álbum... (Ctrl+F)"));
     m_searchEdit->setClearButtonEnabled(true);
@@ -539,6 +621,7 @@ QWidget *MainWindow::createCenterPane() {
     connect(shuffleAllBtn, &QPushButton::clicked, this, [this]() { playAllVisible(true); });
 
     topRow->addWidget(m_viewHeaderLabel, 1);
+    topRow->addWidget(m_albumViewBar);
     topRow->addWidget(m_searchEdit);
     topRow->addWidget(playAllBtn);
     topRow->addWidget(shuffleAllBtn);
@@ -547,13 +630,48 @@ QWidget *MainWindow::createCenterPane() {
     // Splitter with optional Artist/Album browser on top and Tracks table below
     m_centerSplitter = new QSplitter(Qt::Vertical, pane);
 
-    m_groupList = new QListWidget(m_centerSplitter);
+    m_groupStack = new QStackedWidget(m_centerSplitter);
+    m_groupStack->hide();
+
+    m_groupList = new QListWidget(m_groupStack);
     m_groupList->setWrapping(true);
     m_groupList->setResizeMode(QListView::Adjust);
     m_groupList->setMovement(QListView::Static);
     m_groupList->setSpacing(6);
-    m_groupList->hide();
     connect(m_groupList, &QListWidget::itemSelectionChanged, this, &MainWindow::onGroupFilterSelectionChanged);
+    connect(m_groupList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
+        if (!m_visibleTracks.isEmpty()) {
+            m_player->setQueueAndPlay(m_visibleTracks, 0);
+        }
+    });
+
+    m_albumsTable = new QTableWidget(0, 5, m_groupStack);
+    m_albumsTable->setHorizontalHeaderLabels({
+        QStringLiteral("Álbum"), QStringLiteral("Artista"), QStringLiteral("Año"),
+        QStringLiteral("Pistas"), QStringLiteral("Duración")
+    });
+    m_albumsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_albumsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_albumsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_albumsTable->setAlternatingRowColors(true);
+    m_albumsTable->setShowGrid(false);
+    m_albumsTable->setIconSize(QSize(28, 28));
+    m_albumsTable->verticalHeader()->setVisible(false);
+    m_albumsTable->verticalHeader()->setDefaultSectionSize(34);
+    m_albumsTable->horizontalHeader()->setSectionResizeMode(kColAlbTitle, QHeaderView::Stretch);
+    m_albumsTable->setColumnWidth(kColAlbArtist, 190);
+    m_albumsTable->setColumnWidth(kColAlbYear, 64);
+    m_albumsTable->setColumnWidth(kColAlbTracks, 66);
+    m_albumsTable->setColumnWidth(kColAlbDuration, 80);
+    connect(m_albumsTable, &QTableWidget::itemSelectionChanged, this, &MainWindow::onAlbumsTableSelectionChanged);
+    connect(m_albumsTable, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
+        if (!m_visibleTracks.isEmpty()) {
+            m_player->setQueueAndPlay(m_visibleTracks, 0);
+        }
+    });
+
+    m_groupStack->addWidget(m_groupList);
+    m_groupStack->addWidget(m_albumsTable);
 
     m_tracksTable = new QTableWidget(0, 7, m_centerSplitter);
     m_tracksTable->setHorizontalHeaderLabels({
@@ -578,7 +696,7 @@ QWidget *MainWindow::createCenterPane() {
     connect(m_tracksTable, &QTableWidget::cellClicked, this, &MainWindow::onTrackCellClicked);
     connect(m_tracksTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::showTrackContextMenu);
 
-    m_centerSplitter->addWidget(m_groupList);
+    m_centerSplitter->addWidget(m_groupStack);
     m_centerSplitter->addWidget(m_tracksTable);
     m_centerSplitter->setStretchFactor(0, 1);
     m_centerSplitter->setStretchFactor(1, 2);
@@ -891,6 +1009,47 @@ void MainWindow::onGroupFilterSelectionChanged() {
     populateTracksTable(m_visibleTracks);
 }
 
+void MainWindow::onAlbumsTableSelectionChanged() {
+    if (m_viewMode != ViewMode::Albums) return;
+
+    const int row = m_albumsTable->currentRow();
+    if (row < 0) {
+        m_selectedAlbum.clear();
+        m_selectedArtist.clear();
+    } else if (auto *item = m_albumsTable->item(row, kColAlbTitle)) {
+        m_selectedAlbum = item->data(Qt::UserRole).toString();
+        m_selectedArtist = item->data(Qt::UserRole + 1).toString();
+    }
+
+    const QString q = m_searchEdit->text().trimmed();
+    m_visibleTracks = m_db->queryTracks(q, m_selectedArtist, m_selectedAlbum, false);
+    populateTracksTable(m_visibleTracks);
+}
+
+void MainWindow::setAlbumViewMode(int mode) {
+    const int clamped = std::clamp(mode, 0, 2);
+    m_albumViewMode = static_cast<AlbumViewMode>(clamped);
+
+    if (m_albumIconsBtn && m_albumCompactBtn && m_albumDetailsBtn) {
+        m_albumIconsBtn->setChecked(m_albumViewMode == AlbumViewMode::Icons);
+        m_albumCompactBtn->setChecked(m_albumViewMode == AlbumViewMode::Compact);
+        m_albumDetailsBtn->setChecked(m_albumViewMode == AlbumViewMode::Details);
+    }
+
+    if (m_albumViewActionGroup) {
+        for (auto *act : m_albumViewActionGroup->actions()) {
+            if (act->data().toInt() == clamped) {
+                act->setChecked(true);
+                break;
+            }
+        }
+    }
+
+    if (m_viewMode == ViewMode::Albums) {
+        refreshCurrentView();
+    }
+}
+
 void MainWindow::refreshPlaylistsSidebar() {
     const qint64 prevId = m_activePlaylistId;
     m_playlistList->clear();
@@ -932,10 +1091,16 @@ void MainWindow::refreshSidebarIcons() {
 
 void MainWindow::refreshCurrentView() {
     const QString query = m_searchEdit->text().trimmed();
+    if (m_albumViewBar) {
+        m_albumViewBar->setVisible(m_viewMode == ViewMode::Albums);
+    }
 
     if (m_viewMode == ViewMode::Artists) {
         m_viewHeaderLabel->setText(QStringLiteral("Artistas"));
         m_groupList->setViewMode(QListView::ListMode);
+        m_groupList->setFlow(QListView::TopToBottom);
+        m_groupList->setWrapping(false);
+        m_groupList->setSpacing(2);
         m_groupList->setIconSize(QSize(24, 24));
         m_groupList->setGridSize(QSize());
         m_groupList->blockSignals(true);
@@ -953,36 +1118,103 @@ void MainWindow::refreshCurrentView() {
             }
         }
         m_groupList->blockSignals(false);
-        m_groupList->show();
+        m_groupStack->setCurrentWidget(m_groupList);
+        m_groupStack->show();
 
         m_visibleTracks = m_db->queryTracks(query, m_selectedArtist, QString(), false);
     } else if (m_viewMode == ViewMode::Albums) {
         m_viewHeaderLabel->setText(QStringLiteral("Álbumes"));
-        m_groupList->setViewMode(QListView::IconMode);
-        m_groupList->setIconSize(QSize(84, 84));
-        m_groupList->setGridSize(QSize(130, 128));
-        m_groupList->blockSignals(true);
-        m_groupList->clear();
+        const auto albumList = m_db->albums(QString(), query);
 
-        for (const auto &alb : m_db->albums(QString(), query)) {
-            const QString label = QStringLiteral("%1\n%2").arg(alb.album, alb.artist);
-            auto *it = new QListWidgetItem(
-                QIcon(loadCoverPixmap(alb.coverPath, QSize(84, 84))),
-                label, m_groupList);
-            it->setData(Qt::UserRole, alb.album);
-            it->setData(Qt::UserRole + 1, alb.artist);
-            it->setToolTip(QStringLiteral("%1 — %2 (%3 pistas)").arg(alb.album, alb.artist).arg(alb.trackCount));
-            if (alb.album == m_selectedAlbum && alb.artist == m_selectedArtist) {
-                m_groupList->setCurrentItem(it);
+        if (m_albumViewMode == AlbumViewMode::Details) {
+            m_albumsTable->blockSignals(true);
+            m_albumsTable->setSortingEnabled(false);
+            m_albumsTable->setRowCount(static_cast<int>(albumList.size()));
+
+            int selectedRow = -1;
+            for (int r = 0; r < albumList.size(); ++r) {
+                const auto &alb = albumList[r];
+                auto *titleItem = new QTableWidgetItem(
+                    QIcon(loadCoverPixmap(alb.coverPath, QSize(28, 28))), alb.album);
+                titleItem->setData(Qt::UserRole, alb.album);
+                titleItem->setData(Qt::UserRole + 1, alb.artist);
+
+                auto *artistItem = new QTableWidgetItem(alb.artist);
+                auto *yearItem = new SortKeyTableItem(
+                    alb.year > 0 ? QString::number(alb.year) : QStringLiteral("-"), alb.year);
+                yearItem->setTextAlignment(Qt::AlignCenter);
+
+                auto *tracksItem = new SortKeyTableItem(QString::number(alb.trackCount), alb.trackCount);
+                tracksItem->setTextAlignment(Qt::AlignCenter);
+
+                auto *durItem = new SortKeyTableItem(formatDurationMs(alb.totalDurationMs), alb.totalDurationMs);
+                durItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+                m_albumsTable->setItem(r, kColAlbTitle, titleItem);
+                m_albumsTable->setItem(r, kColAlbArtist, artistItem);
+                m_albumsTable->setItem(r, kColAlbYear, yearItem);
+                m_albumsTable->setItem(r, kColAlbTracks, tracksItem);
+                m_albumsTable->setItem(r, kColAlbDuration, durItem);
+
+                if (alb.album == m_selectedAlbum && alb.artist == m_selectedArtist) {
+                    selectedRow = r;
+                }
             }
+            m_albumsTable->setSortingEnabled(true);
+            if (selectedRow >= 0) {
+                m_albumsTable->selectRow(selectedRow);
+            }
+            m_albumsTable->blockSignals(false);
+            m_groupStack->setCurrentWidget(m_albumsTable);
+            m_groupStack->show();
+        } else {
+            const bool isCompact = (m_albumViewMode == AlbumViewMode::Compact);
+            m_groupList->blockSignals(true);
+            m_groupList->clear();
+
+            if (isCompact) {
+                m_groupList->setViewMode(QListView::ListMode);
+                m_groupList->setFlow(QListView::TopToBottom);
+                m_groupList->setWrapping(true);
+                m_groupList->setSpacing(4);
+                m_groupList->setIconSize(QSize(32, 32));
+                m_groupList->setGridSize(QSize(250, 42));
+            } else {
+                m_groupList->setViewMode(QListView::IconMode);
+                m_groupList->setFlow(QListView::LeftToRight);
+                m_groupList->setWrapping(true);
+                m_groupList->setSpacing(6);
+                m_groupList->setIconSize(QSize(84, 84));
+                m_groupList->setGridSize(QSize(130, 128));
+            }
+
+            const QSize coverSz = isCompact ? QSize(32, 32) : QSize(84, 84);
+            for (const auto &alb : albumList) {
+                const QString label = isCompact
+                                          ? QStringLiteral("%1 — %2").arg(alb.album, alb.artist)
+                                          : QStringLiteral("%1\n%2").arg(alb.album, alb.artist);
+                auto *it = new QListWidgetItem(
+                    QIcon(loadCoverPixmap(alb.coverPath, coverSz)),
+                    label, m_groupList);
+                it->setData(Qt::UserRole, alb.album);
+                it->setData(Qt::UserRole + 1, alb.artist);
+                it->setToolTip(QStringLiteral("%1 — %2 (%3 pistas • %4)")
+                                   .arg(alb.album, alb.artist)
+                                   .arg(alb.trackCount)
+                                   .arg(formatDurationMs(alb.totalDurationMs)));
+                if (alb.album == m_selectedAlbum && alb.artist == m_selectedArtist) {
+                    m_groupList->setCurrentItem(it);
+                }
+            }
+            m_groupList->blockSignals(false);
+            m_groupStack->setCurrentWidget(m_groupList);
+            m_groupStack->show();
         }
-        m_groupList->blockSignals(false);
-        m_groupList->show();
 
         m_visibleTracks = m_db->queryTracks(query, m_selectedArtist, m_selectedAlbum, false);
     } else if (m_viewMode == ViewMode::Favorites) {
         m_viewHeaderLabel->setText(QStringLiteral("Favoritos"));
-        m_groupList->hide();
+        m_groupStack->hide();
         m_visibleTracks = m_db->queryTracks(query, QString(), QString(), true);
     } else if (m_viewMode == ViewMode::Playlist && m_activePlaylistId > 0) {
         QString plName = QStringLiteral("Playlist");
@@ -993,11 +1225,11 @@ void MainWindow::refreshCurrentView() {
             }
         }
         m_viewHeaderLabel->setText(plName);
-        m_groupList->hide();
+        m_groupStack->hide();
         m_visibleTracks = m_db->playlistTracks(m_activePlaylistId, query);
     } else {
         m_viewHeaderLabel->setText(QStringLiteral("Todas las canciones"));
-        m_groupList->hide();
+        m_groupStack->hide();
         m_visibleTracks = m_db->queryTracks(query, QString(), QString(), false);
     }
 
@@ -1642,6 +1874,7 @@ void MainWindow::setScrollBarsHidden(bool hidden) {
     applyTo(m_navList);
     applyTo(m_playlistList);
     applyTo(m_groupList);
+    applyTo(m_albumsTable);
     applyTo(m_tracksTable);
     applyTo(m_queueList);
     if (m_lyricsWidget) {
@@ -1851,6 +2084,7 @@ void MainWindow::saveSettings() {
     s.setValue(QStringLiteral("player/repeat"), static_cast<int>(m_player->repeatMode()));
     s.setValue(QStringLiteral("ui/visualizerMode"), static_cast<int>(m_visualizer->mode()));
     s.setValue(QStringLiteral("ui/hideScrollBars"), m_hideScrollBars);
+    s.setValue(QStringLiteral("ui/albumViewMode"), static_cast<int>(m_albumViewMode));
 }
 
 void MainWindow::loadSettings() {
@@ -1865,6 +2099,7 @@ void MainWindow::loadSettings() {
     m_player->setRepeatMode(static_cast<RepeatMode>(s.value(QStringLiteral("player/repeat"), 0).toInt()));
     m_visualizer->setMode(static_cast<VisualizerWidget::Mode>(s.value(QStringLiteral("ui/visualizerMode"), 0).toInt()));
     setScrollBarsHidden(s.value(QStringLiteral("ui/hideScrollBars"), false).toBool());
+    setAlbumViewMode(s.value(QStringLiteral("ui/albumViewMode"), 0).toInt());
 
     const QByteArray savedDevId = s.value(QStringLiteral("audio/deviceId")).toByteArray();
     if (!savedDevId.isEmpty()) {

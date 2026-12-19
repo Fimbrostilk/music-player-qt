@@ -17,7 +17,7 @@
 #include <QSystemTrayIcon>
 
 class QAction;
-
+class QActionGroup;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -26,8 +26,10 @@ class QProgressBar;
 class QPushButton;
 class QSlider;
 class QSplitter;
+class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
+class QToolButton;
 
 namespace music {
 
@@ -54,6 +56,8 @@ private slots:
     void onNavSelectionChanged();
     void onPlaylistSelectionChanged();
     void onGroupFilterSelectionChanged();
+    void onAlbumsTableSelectionChanged();
+    void setAlbumViewMode(int mode);
     void refreshCurrentView();
     void refreshPlaylistsSidebar();
 
@@ -115,6 +119,12 @@ private:
         Playlist
     };
 
+    enum class AlbumViewMode {
+        Icons = 0,
+        Compact = 1,
+        Details = 2
+    };
+
     void setupMenus();
     void setupUi();
     void setupTrayIcon();
@@ -142,6 +152,7 @@ private:
 
     // View state
     ViewMode m_viewMode = ViewMode::AllTracks;
+    AlbumViewMode m_albumViewMode = AlbumViewMode::Icons;
     qint64 m_activePlaylistId = -1;
     QString m_selectedArtist;
     QString m_selectedAlbum;
@@ -149,6 +160,7 @@ private:
     bool m_seeking = false;
     bool m_hideScrollBars = false;
     QAction *m_hideScrollBarsAction = nullptr;
+    QActionGroup *m_albumViewActionGroup = nullptr;
     QPushButton *m_audioDeviceBtn = nullptr;
 
     // Left sidebar
@@ -159,9 +171,15 @@ private:
 
     // Center pane
     QLabel *m_viewHeaderLabel = nullptr;
+    QWidget *m_albumViewBar = nullptr;
+    QToolButton *m_albumIconsBtn = nullptr;
+    QToolButton *m_albumCompactBtn = nullptr;
+    QToolButton *m_albumDetailsBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
     QSplitter *m_centerSplitter = nullptr;
+    QStackedWidget *m_groupStack = nullptr;
     QListWidget *m_groupList = nullptr;
+    QTableWidget *m_albumsTable = nullptr;
     QTableWidget *m_tracksTable = nullptr;
 
     // Right panel

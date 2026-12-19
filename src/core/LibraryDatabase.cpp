@@ -453,6 +453,7 @@ QList<AlbumSummary> LibraryDatabase::albums(const QString &artistFilter, const Q
                      ELSE 'Artista desconocido' END) AS art_name,
             MAX(year),
             COUNT(*),
+            COALESCE(SUM(duration_ms), 0),
             MAX(cover_path)
         FROM tracks
         WHERE 1=1
@@ -486,7 +487,8 @@ QList<AlbumSummary> LibraryDatabase::albums(const QString &artistFilter, const Q
             a.artist = q.value(1).toString();
             a.year = q.value(2).toInt();
             a.trackCount = q.value(3).toInt();
-            a.coverPath = q.value(4).toString();
+            a.totalDurationMs = q.value(4).toLongLong();
+            a.coverPath = q.value(5).toString();
             out.append(a);
         }
     }
