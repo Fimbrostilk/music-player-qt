@@ -117,6 +117,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-multimedia
             mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-taglib
             zip
 
@@ -135,7 +136,8 @@ jobs:
           mkdir -p dist/music-player-qt
           cp build/music-player-qt.exe README.md LICENSE dist/music-player-qt/
 
-          windeployqt-qt6 --release --no-translations --no-compiler-runtime dist/music-player-qt/music-player-qt.exe
+          WINDEPLOYQT="$(command -v windeployqt-qt6 || command -v windeployqt6 || command -v windeployqt)"
+          "$WINDEPLOYQT" --release --no-translations --no-compiler-runtime dist/music-player-qt/music-player-qt.exe
 
           # Ensure multimedia & sqlite plugins are bundled
           QT_PLUGINS_DIR="$(qmake6 -query QT_INSTALL_PLUGINS)"
