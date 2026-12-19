@@ -2,7 +2,9 @@
 
 Reproductor de música nativo en **C++20 y Qt 6**, para **Linux** (Qt Widgets + KDE Plasma / MPRIS2), **Windows** (Qt Widgets portable) y **Android 7.0+** (Qt Quick / QML táctil + servicio en segundo plano).
 
-![Music Player Qt en KDE Plasma](screenshots/music-player-qt.png)
+![Music Player Qt en KDE Plasma — Vista detallada de álbumes y salida Bit-Perfect](screenshots/music-player-qt-1.png)
+
+![Motor de audio, DAC y Ruta de señal en vivo (Signal Path)](screenshots/music-player-qt-2.png)
 
 ## Descarga (Releases)
 
