@@ -234,6 +234,19 @@ jobs:
 
       - name: Build Android APK
         run: |
+          mkdir -p "${HOME}/.gradle"
+          cat > "${HOME}/.gradle/init.gradle" << 'EOF'
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+            }
+          }
+          EOF
           "${RUNNER_TEMP}/Qt/6.4.3/android_arm64_v8a/bin/qt-cmake" \
             -S . -B build-android -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \

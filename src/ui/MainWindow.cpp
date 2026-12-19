@@ -1711,12 +1711,14 @@ void MainWindow::updateAudioDeviceInfo() {
 void MainWindow::showAudioDeviceDialog() {
     QDialog dlg(this);
     dlg.setWindowTitle(QStringLiteral("Tarjeta de audio y salida"));
-    dlg.setMinimumWidth(520);
+    dlg.setMinimumWidth(620);
 
     auto *layout = new QVBoxLayout(&dlg);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
 
     auto *selectGroup = new QGroupBox(QStringLiteral("Dispositivo de salida"), &dlg);
     auto *selectForm = new QFormLayout(selectGroup);
+    selectForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *devCombo = new QComboBox(selectGroup);
 
     const auto devices = m_player->availableAudioDevices();
@@ -1738,18 +1740,31 @@ void MainWindow::showAudioDeviceDialog() {
 
     auto *infoGroup = new QGroupBox(QStringLiteral("Especificaciones del dispositivo"), &dlg);
     auto *infoForm = new QFormLayout(infoGroup);
-    auto *nameLbl = new QLabel(infoGroup);
-    nameLbl->setWordWrap(true);
-    auto *idLbl = new QLabel(infoGroup);
-    idLbl->setWordWrap(true);
-    idLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    auto *defaultLbl = new QLabel(infoGroup);
-    auto *prefFmtLbl = new QLabel(infoGroup);
-    auto *rateRangeLbl = new QLabel(infoGroup);
-    auto *chanRangeLbl = new QLabel(infoGroup);
-    auto *formatsLbl = new QLabel(infoGroup);
-    formatsLbl->setWordWrap(true);
-    auto *trackAudioLbl = new QLabel(infoGroup);
+    infoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    infoForm->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    infoForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
+    infoForm->setVerticalSpacing(8);
+
+    auto makeValueLabel = [&](bool selectable = false) {
+        auto *lbl = new QLabel(infoGroup);
+        lbl->setWordWrap(true);
+        lbl->setMinimumWidth(380);
+        lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        if (selectable) {
+            lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        }
+        return lbl;
+    };
+
+    auto *nameLbl = makeValueLabel();
+    auto *idLbl = makeValueLabel(true);
+    auto *defaultLbl = makeValueLabel();
+    auto *prefFmtLbl = makeValueLabel();
+    auto *rateRangeLbl = makeValueLabel();
+    auto *chanRangeLbl = makeValueLabel();
+    auto *formatsLbl = makeValueLabel();
+    auto *trackAudioLbl = makeValueLabel();
 
     infoForm->addRow(QStringLiteral("Nombre:"), nameLbl);
     infoForm->addRow(QStringLiteral("ID del sistema:"), idLbl);
@@ -1794,6 +1809,8 @@ void MainWindow::showAudioDeviceDialog() {
         } else {
             trackAudioLbl->setText(QStringLiteral("Ninguna pista reproduciéndose"));
         }
+        infoGroup->updateGeometry();
+        dlg.adjustSize();
     };
 
     populateInfo(devCombo->currentIndex());
