@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/AudioConfig.h"
 #include "models/Track.h"
 
 #include <QAudioBuffer>
@@ -17,6 +18,10 @@
 #include <optional>
 
 namespace music {
+
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+class LinuxAudioEngine;
+#endif
 
 class PlayerController : public QObject {
     Q_OBJECT
@@ -53,12 +58,20 @@ public:
     bool canGoNext() const;
     bool canGoPrevious() const;
 
-    // Audio output device inspection & selection
+    // Audio output device inspection & selection (QtMultimedia fallback + cross-platform)
     QAudioDevice audioDevice() const;
     QList<QAudioDevice> availableAudioDevices() const;
     bool setAudioDevice(const QAudioDevice &device);
     bool setAudioDeviceById(const QByteArray &deviceId);
     static QString sampleFormatName(QAudioFormat::SampleFormat fmt);
+
+    // High-resolution Linux audio engine (PipeWire Native / ALSA Direct / EQ / Signal Path)
+    static bool isLinuxAudioEngineAvailable();
+    bool isUsingLinuxAudioEngine() const;
+    AudioEngineSettings audioEngineSettings() const { return m_engineSettings; }
+    void setAudioEngineSettings(const AudioEngineSettings &settings);
+    SignalPathInfo signalPath() const;
+    void refreshSignalPath();
 
 public slots:
     void play();
@@ -90,6 +103,8 @@ signals:
     void audioSamplesReady(const QVector<float> &monoSamples, int sampleRate);
     void audioDeviceChanged(const QAudioDevice &device);
     void audioDevicesChanged();
+    void audioEngineSettingsChanged(const music::AudioEngineSettings &settings);
+    void signalPathChanged(const music::SignalPathInfo &info);
 
 private slots:
     void onMediaStatusChanged(QMediaPlayer::MediaStatus status);
@@ -100,6 +115,10 @@ private:
     void rebuildShuffleOrder(int anchorIndex);
     int nextIndex() const;
     int previousIndex() const;
+    void syncNextGaplessTrack();
+    int resolveHardwareMixerCardIndex() const;
+    void handleLinuxEndOfMedia();
+    void handleLinuxGaplessTransition(const QString &newFilePath);
 
     QMediaPlayer *m_player = nullptr;
     QAudioOutput *m_audioOutput = nullptr;
@@ -107,6 +126,13 @@ private:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     QAudioBufferOutput *m_bufferOutput = nullptr;
 #endif
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+    LinuxAudioEngine *m_linuxEngine = nullptr;
+#endif
+
+    AudioEngineSettings m_engineSettings;
+    float m_volume = 0.8f;
+    bool m_muted = false;
 
     QList<Track> m_queue;
     int m_currentIndex = -1;

@@ -1,13 +1,23 @@
 #include "test_music_core.h"
 
+#include "audio/AudioConfig.h"
+#include "audio/AudioDsp.h"
+#include "audio/LinuxHardwareProbe.h"
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+#include "audio/FfmpegDecoder.h"
+#endif
 #include "core/LibraryDatabase.h"
 #include "core/LyricsParser.h"
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
+#include <QDataStream>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <cmath>
+#include <cstdint>
+#include <vector>
 
 using namespace music;
 
@@ -254,6 +264,236 @@ void TestMusicCore::testPlayerQueueShuffleAndRepeat() {
     QVERIFY(ctrl.isShuffle());
     ctrl.removeQueueItem(2);
     QCOMPARE(ctrl.queue().size(), 3);
+}
+
+void TestMusicCore::testAudioDspBitPerfectAndEqualizer() {
+    constexpr int sr = 48000;
+    constexpr int ch = 2;
+    constexpr size_t frames = 4096;
+    constexpr double pi = 3.14159265358979323846;
+
+    // Generate 1 kHz stereo sine wave at 0.25 amplitude
+    std::vector<float> orig(frames * ch);
+    for (size_t i = 0; i < frames; ++i) {
+        const float s = static_cast<float>(0.25 * std::sin(2.0 * pi * 1000.0 * static_cast<double>(i) / sr));
+        orig[i * 2] = s;
+        orig[i * 2 + 1] = s;
+    }
+
+    auto rms = [](const std::vector<float> &buf, size_t startFrame) {
+        double sumSq = 0.0;
+        const size_t totalSamples = buf.size();
+        const size_t startSample = startFrame * 2;
+        for (size_t i = startSample; i < totalSamples; ++i) {
+            sumSq += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
+        }
+        return std::sqrt(sumSq / static_cast<double>(totalSamples - startSample));
+    };
+
+    const double baseRms = rms(orig, 512);
+
+    // 1. Bit-Perfect bypass MUST keep samples bit-for-bit identical even with EQ + RG + soft vol
+    AudioDsp dsp;
+    dsp.configure(sr, ch);
+    EqualizerSettings eq;
+    eq.enabled = true;
+    eq.preampDb = 6.0;
+    eq.bandGainsDb[5] = 9.0; // 1 kHz band
+    dsp.setEqualizer(eq);
+    dsp.setReplayGainDb(-5.0);
+    dsp.setSoftwareVolume(0.3);
+    dsp.setBypassAll(true);
+    QVERIFY(!dsp.isProcessingActive());
+
+    std::vector<float> bypassed = orig;
+    dsp.processInterleavedFloat(bypassed.data(), frames);
+    QCOMPARE(bypassed, orig);
+
+    // 2. EQ boost at 1 kHz (+6 dB) should roughly double RMS (~2.0x)
+    dsp.setBypassAll(false);
+    dsp.setReplayGainDb(0.0);
+    dsp.setSoftwareVolume(1.0);
+    eq.preampDb = 0.0;
+    eq.bandGainsDb.fill(0.0);
+    eq.bandGainsDb[5] = 6.0; // 1 kHz
+    dsp.setEqualizer(eq);
+    QVERIFY(dsp.isProcessingActive());
+    QVERIFY(dsp.isEqActive());
+
+    std::vector<float> boosted = orig;
+    dsp.processInterleavedFloat(boosted.data(), frames);
+    const double boostedRms = rms(boosted, 512);
+    QVERIFY(boostedRms > baseRms * 1.8 && boostedRms < baseRms * 2.2);
+
+    // 3. EQ cut at 1 kHz (-6 dB) should roughly halve RMS (~0.5x)
+    eq.bandGainsDb[5] = -6.0;
+    dsp.setEqualizer(eq);
+    dsp.resetState();
+    std::vector<float> cut = orig;
+    dsp.processInterleavedFloat(cut.data(), frames);
+    const double cutRms = rms(cut, 512);
+    QVERIFY(cutRms > baseRms * 0.42 && cutRms < baseRms * 0.58);
+
+    // 4. Soft limiter keeps extreme boost strictly within [-1.0, 1.0]
+    eq.preampDb = 12.0;
+    eq.bandGainsDb[5] = 12.0;
+    dsp.setEqualizer(eq);
+    dsp.resetState();
+    std::vector<float> hot = orig;
+    dsp.processInterleavedFloat(hot.data(), frames);
+    for (float v : hot) {
+        QVERIFY(v >= -1.0f && v <= 1.0f);
+    }
+
+    // 5. Presets map contains standard presets
+    const auto presets = AudioDsp::eqPresets();
+    QVERIFY(presets.contains(QStringLiteral("Plano (Flat)")));
+    QVERIFY(presets.contains(QStringLiteral("Rock")));
+    QVERIFY(presets.contains(QStringLiteral("Clásica")));
+}
+
+void TestMusicCore::testLinuxHardwareProbeParsers() {
+    // Real /proc/asound/card0/stream0 format from CX31993 384Khz HIFI AUDIO
+    const QString cxStream0 = QStringLiteral(
+        "TTGK Technology Co.,Ltd CX31993 384Khz HIFI AUDIO at usb-0000:00:14.0-2, high speed : USB Audio\n"
+        "\n"
+        "Playback:\n"
+        "  Status: Running\n"
+        "    Interface = 1\n"
+        "    Altset = 1\n"
+        "  Interface 1\n"
+        "    Altset 1\n"
+        "    Format: S16_LE\n"
+        "    Channels: 2\n"
+        "    Rates: 8000, 16000, 32000, 44100, 48000, 96000, 192000, 384000\n"
+        "  Interface 1\n"
+        "    Altset 2\n"
+        "    Format: S24_3LE\n"
+        "    Channels: 2\n"
+        "    Rates: 8000, 16000, 32000, 44100, 48000, 96000, 192000, 384000\n"
+        "  Interface 1\n"
+        "    Altset 3\n"
+        "    Format: S32_LE\n"
+        "    Channels: 2\n"
+        "    Rates: 8000, 16000, 32000, 44100, 48000, 96000, 192000, 384000\n"
+        "\n"
+        "Capture:\n"
+        "  Interface 2\n"
+        "    Format: S16_LE\n"
+        "    Rates: 48000\n");
+
+    QStringList formats;
+    QList<int> rates;
+    LinuxHardwareProbe::parseProcStream0(cxStream0, formats, rates);
+    QCOMPARE(formats, (QStringList{QStringLiteral("S16_LE"), QStringLiteral("S24_3LE"), QStringLiteral("S32_LE")}));
+    QVERIFY(rates.contains(44100));
+    QVERIFY(rates.contains(192000));
+    QVERIFY(rates.contains(384000));
+
+    // Real /proc/asound/card0/pcm0p/sub0/hw_params
+    const QString hwParamsRunning = QStringLiteral(
+        "access: MMAP_INTERLEAVED\n"
+        "format: S32_LE\n"
+        "subformat: STD\n"
+        "channels: 2\n"
+        "rate: 44100 (44100/1)\n"
+        "period_size: 1024\n"
+        "buffer_size: 8192\n");
+
+    AlsaCardInfo card;
+    LinuxHardwareProbe::parseProcHwParams(hwParamsRunning, card);
+    QVERIFY(card.isRunning);
+    QCOMPARE(card.activeFormat, QStringLiteral("S32_LE"));
+    QCOMPARE(card.activeChannels, 2);
+    QCOMPARE(card.activeRate, 44100);
+    QCOMPARE(card.activePeriodSize, 1024);
+    QCOMPARE(card.activeBufferSize, 8192);
+
+    LinuxHardwareProbe::parseProcHwParams(QStringLiteral("closed\n"), card);
+    QVERIFY(!card.isRunning);
+    QCOMPARE(card.activeRate, 0);
+
+    // Real pw-metadata -n settings 0 clock.allowed-rates output
+    const QString pwOut = QStringLiteral(
+        "Found \"settings\" metadata 31\n"
+        "update: id:0 key:'clock.allowed-rates' value:'[ 44100, 48000, 88200, 96000, 176400, 192000 ]' type:'Spa:String:JSON'\n");
+    const QList<int> pwRates = LinuxHardwareProbe::parsePipeWireAllowedRatesOutput(pwOut);
+    QCOMPARE(pwRates, (QList<int>{44100, 48000, 88200, 96000, 176400, 192000}));
+}
+
+void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
+#ifndef HAVE_LINUX_AUDIO_ENGINE
+    QSKIP("Native Linux FFmpeg/PipeWire/ALSA engine not enabled on this platform");
+#else
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString wavPath = tempDir.filePath(QStringLiteral("tone_44k.wav"));
+
+    // Write a valid 0.25-second 44.1 kHz 16-bit stereo PCM WAV file
+    constexpr uint32_t sr = 44100;
+    constexpr uint16_t ch = 2;
+    constexpr uint16_t bits = 16;
+    constexpr uint32_t numFrames = sr / 4; // 11025 frames
+    constexpr uint32_t dataSize = numFrames * ch * (bits / 8);
+
+    QFile wav(wavPath);
+    QVERIFY(wav.open(QIODevice::WriteOnly));
+    QDataStream ds(&wav);
+    ds.setByteOrder(QDataStream::LittleEndian);
+    wav.write("RIFF", 4);
+    ds << static_cast<uint32_t>(36 + dataSize);
+    wav.write("WAVE", 4);
+    wav.write("fmt ", 4);
+    ds << static_cast<uint32_t>(16);
+    ds << static_cast<uint16_t>(1); // PCM
+    ds << ch;
+    ds << sr;
+    ds << static_cast<uint32_t>(sr * ch * (bits / 8));
+    ds << static_cast<uint16_t>(ch * (bits / 8));
+    ds << bits;
+    wav.write("data", 4);
+    ds << dataSize;
+    for (uint32_t i = 0; i < numFrames; ++i) {
+        const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.14159265358979323846 * 440.0 * i / sr) * 16000.0);
+        ds << s << s;
+    }
+    wav.close();
+
+    FfmpegDecoder dec;
+    QString err;
+    QVERIFY2(dec.open(wavPath, &err), qPrintable(err));
+    QCOMPARE(dec.info().sampleRate, 44100);
+    QCOMPARE(dec.info().channels, 2);
+    QCOMPARE(dec.info().bitDepth, 16);
+
+    // Native S32 bit-exact decoding (no resampling)
+    QVERIFY(dec.configureOutput(44100, 2, FfmpegDecoder::OutputFormat::Int32, ResamplerQuality::SoXrVhq, &err));
+    QVERIFY(!dec.isResampling());
+
+    std::vector<int32_t> s32Buf(2048 * 2);
+    size_t totalFrames = 0;
+    while (!dec.isEof()) {
+        const size_t n = dec.readFramesS32(s32Buf.data(), 2048);
+        totalFrames += n;
+        if (n == 0) break;
+    }
+    QCOMPARE(totalFrames, static_cast<size_t>(numFrames));
+
+    // Seek + SoXR VHQ resampling 44.1 kHz -> 96 kHz
+    QVERIFY(dec.configureOutput(96000, 2, FfmpegDecoder::OutputFormat::Float32, ResamplerQuality::SoXrVhq, &err));
+    QVERIFY(dec.isResampling());
+    QVERIFY(dec.seekMs(0));
+
+    std::vector<float> fltBuf(2048 * 2);
+    size_t resampledFrames = 0;
+    while (!dec.isEof()) {
+        const size_t n = dec.readFramesFloat(fltBuf.data(), 2048);
+        resampledFrames += n;
+        if (n == 0) break;
+    }
+    // 0.25s at 96 kHz ~= 24000 frames
+    QVERIFY(resampledFrames > 23500 && resampledFrames < 24500);
+#endif
 }
 
 QTEST_MAIN(TestMusicCore)

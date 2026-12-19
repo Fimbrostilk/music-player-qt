@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(music-player-qt VERSION 1.2.0 LANGUAGES CXX)
+project(music-player-qt VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,10 +17,28 @@ else()
 endif()
 
 set(ENABLE_MPRIS OFF)
+set(ENABLE_LINUX_AUDIO_ENGINE OFF)
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(Qt6 6.2 COMPONENTS DBus)
     if(Qt6DBus_FOUND)
         set(ENABLE_MPRIS ON)
+    endif()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LINUX_AUDIO QUIET IMPORTED_TARGET
+            alsa
+            libpipewire-0.3
+            libavformat
+            libavcodec
+            libavutil
+            libswresample
+        )
+        if(LINUX_AUDIO_FOUND)
+            set(ENABLE_LINUX_AUDIO_ENGINE ON)
+            message(STATUS "Native Linux audiophile engine enabled (PipeWire + ALSA Direct + FFmpeg/SoXR)")
+        else()
+            message(STATUS "Native Linux audiophile engine disabled (missing alsa/libpipewire-0.3/ffmpeg dev packages)")
+        endif()
     endif()
 endif()
 
@@ -37,6 +55,12 @@ endif()
 set(MUSIC_CORE_SOURCES
     src/models/Track.h
     src/models/Track.cpp
+    src/audio/AudioConfig.h
+    src/audio/AudioConfig.cpp
+    src/audio/AudioDsp.h
+    src/audio/AudioDsp.cpp
+    src/audio/LinuxHardwareProbe.h
+    src/audio/LinuxHardwareProbe.cpp
     src/core/MetadataReader.h
     src/core/MetadataReader.cpp
     src/core/LyricsParser.h
@@ -48,6 +72,15 @@ set(MUSIC_CORE_SOURCES
     src/core/PlayerController.h
     src/core/PlayerController.cpp
 )
+
+if(ENABLE_LINUX_AUDIO_ENGINE)
+    list(APPEND MUSIC_CORE_SOURCES
+        src/audio/FfmpegDecoder.h
+        src/audio/FfmpegDecoder.cpp
+        src/audio/LinuxAudioEngine.h
+        src/audio/LinuxAudioEngine.cpp
+    )
+endif()
 
 if(ENABLE_MPRIS)
     list(APPEND MUSIC_CORE_SOURCES
@@ -75,6 +108,11 @@ target_link_libraries(music_core PUBLIC
 if(ENABLE_MPRIS)
     target_link_libraries(music_core PUBLIC Qt6::DBus)
     target_compile_definitions(music_core PUBLIC HAVE_MPRIS=1)
+endif()
+
+if(ENABLE_LINUX_AUDIO_ENGINE)
+    target_link_libraries(music_core PUBLIC PkgConfig::LINUX_AUDIO)
+    target_compile_definitions(music_core PUBLIC HAVE_LINUX_AUDIO_ENGINE=1)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

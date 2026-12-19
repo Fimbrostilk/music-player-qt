@@ -12,4 +12,7 @@ private slots:
     void testAlbumGroupingWithCollaborations();
     void testPlaylistsAndM3U();
     void testPlayerQueueShuffleAndRepeat();
+    void testAudioDspBitPerfectAndEqualizer();
+    void testLinuxHardwareProbeParsers();
+    void testFfmpegDecoderAndSoXrResampling();
 };

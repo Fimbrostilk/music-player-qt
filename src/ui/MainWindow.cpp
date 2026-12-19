@@ -1,5 +1,7 @@
 #include "ui/MainWindow.h"
 
+#include "audio/AudioDsp.h"
+#include "audio/LinuxHardwareProbe.h"
 #include "core/LyricsParser.h"
 #include "core/MetadataReader.h"
 #include "ui/LyricsWidget.h"
@@ -10,6 +12,7 @@
 #include <QApplication>
 #include <QAudioFormat>
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
@@ -20,6 +23,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -46,10 +50,12 @@
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 namespace music {
 
@@ -205,6 +211,10 @@ MainWindow::MainWindow(QWidget *parent)
         updateAudioDeviceInfo();
     });
     connect(m_player, &PlayerController::audioDevicesChanged, this, &MainWindow::updateAudioDeviceInfo);
+    connect(m_player, &PlayerController::audioEngineSettingsChanged,
+            this, [this](const AudioEngineSettings &) { updateAudioDeviceInfo(); });
+    connect(m_player, &PlayerController::signalPathChanged,
+            this, [this](const SignalPathInfo &) { updateAudioDeviceInfo(); });
     connect(m_player, &PlayerController::playbackError, this, [this](const QString &err) {
         statusBar()->showMessage(QStringLiteral("Error de reproducción: %1").arg(err), 5000);
     });
@@ -369,7 +379,8 @@ void MainWindow::setupMenus() {
     playMenu->addAction(QStringLiteral("Cambiar modo repetición"), m_player, &PlayerController::cycleRepeatMode);
     playMenu->addSeparator();
     playMenu->addAction(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
-                        QStringLiteral("Tarjeta de audio..."), this, &MainWindow::showAudioDeviceDialog);
+                        QStringLiteral("Motor de audio, DAC y Ecualizador..."),
+                        this, &MainWindow::showAudioDeviceDialog);
 
     auto *viewMenu = menuBar()->addMenu(QStringLiteral("&Ver"));
     auto *albumViewMenu = viewMenu->addMenu(QStringLiteral("Vista de álbumes"));
@@ -1889,6 +1900,70 @@ void MainWindow::setScrollBarsHidden(bool hidden) {
 }
 
 void MainWindow::updateAudioDeviceInfo() {
+    if (m_player->isUsingLinuxAudioEngine()) {
+        const SignalPathInfo sp = m_player->signalPath();
+        const AudioEngineSettings cfg = m_player->audioEngineSettings();
+
+        QString badge = sp.summaryBadge();
+        if (badge.isEmpty()) {
+            const QString bName = (cfg.backend == AudioBackendType::AlsaDirect)
+                                      ? QStringLiteral("ALSA Directo (%1)").arg(cfg.alsaDevice.isEmpty() ? QStringLiteral("auto") : cfg.alsaDevice)
+                                      : QStringLiteral("PipeWire Nativo%1")
+                                            .arg(cfg.pipewireTarget.isEmpty() ? QString() : QStringLiteral(" • ") + cfg.pipewireTarget);
+            badge = cfg.bitPerfectMode ? (QStringLiteral("Bit-Perfect • ") + bName) : bName;
+        }
+
+        if (m_audioDeviceBtn) {
+            m_audioDeviceBtn->setText(badge);
+
+            const QString srcStr = (sp.sourceSampleRate > 0)
+                                       ? QStringLiteral("%1 • %2-bit • %3 • %4 ch")
+                                             .arg(sp.sourceCodec.isEmpty() ? QStringLiteral("PCM") : sp.sourceCodec)
+                                             .arg(sp.sourceBitDepth)
+                                             .arg(formatSampleRateKHz(sp.sourceSampleRate))
+                                             .arg(sp.sourceChannels)
+                                       : QStringLiteral("En espera");
+            const QString hwStr = (sp.hardwareDetected && sp.hardwareRunning)
+                                      ? QStringLiteral("%1 • %2 (period %3 / buffer %4)")
+                                            .arg(sp.hardwareFormat,
+                                                 formatSampleRateKHz(sp.hardwareRate))
+                                            .arg(sp.hardwarePeriodSize)
+                                            .arg(sp.hardwareBufferSize)
+                                      : QStringLiteral("En reposo / no detectado");
+
+            const QString statusLine = sp.isBitPerfect
+                                           ? QStringLiteral("<b>✓ Bit-Perfect verificado</b>")
+                                           : (cfg.bitPerfectMode
+                                                  ? QStringLiteral("<b>Bit-Perfect solicitado</b>")
+                                                  : QStringLiteral("Motor nativo Linux (%1)").arg(sp.backendName));
+
+            const QString tip = QStringLiteral(
+                "%1<br>"
+                "Backend: %2<br>"
+                "Salida: %3<br>"
+                "Fuente: %4<br>"
+                "Hardware DAC (/proc/asound): %5<br>"
+                "EQ: %6 • Gapless: %7 • Volumen: %8<br>"
+                "<i>Haz clic para abrir Motor de audio, DAC, Signal Path y EQ</i>")
+                                    .arg(statusLine,
+                                         sp.backendName.toHtmlEscaped(),
+                                         sp.outputDeviceName.isEmpty() ? QStringLiteral("Predeterminado") : sp.outputDeviceName.toHtmlEscaped(),
+                                         srcStr.toHtmlEscaped(),
+                                         hwStr.toHtmlEscaped(),
+                                         sp.eqActive ? QStringLiteral("Activo") : QStringLiteral("Desactivado/Bypass"),
+                                         cfg.gaplessPlayback ? QStringLiteral("Activo") : QStringLiteral("Desactivado"),
+                                         cfg.volumeControlMode == VolumeControlMode::HardwareAlsa
+                                             ? QStringLiteral("Hardware DAC (ALSA)")
+                                             : QStringLiteral("Software 64-bit"));
+            m_audioDeviceBtn->setToolTip(tip);
+        }
+
+        if (m_npAudioOutLabel) {
+            m_npAudioOutLabel->setText(QStringLiteral("Salida: %1").arg(badge));
+        }
+        return;
+    }
+
     const QAudioDevice dev = m_player->audioDevice();
     if (dev.isNull()) {
         if (m_audioDeviceBtn) {
@@ -1914,14 +1989,14 @@ void MainWindow::updateAudioDeviceInfo() {
             supportedFmts << PlayerController::sampleFormatName(f);
         }
         const QString tip = QStringLiteral(
-            "<b>Tarjeta de audio activa</b><br>"
+            "<b>Tarjeta de audio activa (Qt Multimedia)</b><br>"
             "Dispositivo: %1%2<br>"
             "ID: <code>%3</code><br>"
             "Formato preferido: %4 • %5 • %6<br>"
             "Rango de frecuencias: %7 – %8<br>"
             "Canales soportados: %9 – %10<br>"
             "Formatos soportados: %11<br>"
-            "<i>Haz clic para ver detalles o cambiar de dispositivo</i>")
+            "<i>Haz clic para configurar motor de audio, DAC o ecualizador</i>")
                                 .arg(desc.toHtmlEscaped(),
                                      dev.isDefault() ? QStringLiteral(" (Predeterminado)") : QString(),
                                      QString::fromUtf8(dev.id()).toHtmlEscaped(),
@@ -1943,45 +2018,85 @@ void MainWindow::updateAudioDeviceInfo() {
 
 void MainWindow::showAudioDeviceDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Tarjeta de audio y salida"));
-    dlg.setMinimumWidth(620);
+    dlg.setWindowTitle(QStringLiteral("Motor de audio, DAC y Ecualizador"));
+    dlg.setMinimumWidth(680);
 
-    auto *layout = new QVBoxLayout(&dlg);
-    layout->setSizeConstraint(QLayout::SetMinimumSize);
+    auto *rootLayout = new QVBoxLayout(&dlg);
+    auto *tabs = new QTabWidget(&dlg);
+    rootLayout->addWidget(tabs);
 
-    auto *selectGroup = new QGroupBox(QStringLiteral("Dispositivo de salida"), &dlg);
-    auto *selectForm = new QFormLayout(selectGroup);
-    selectForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto *devCombo = new QComboBox(selectGroup);
+    AudioEngineSettings cfg = m_player->audioEngineSettings();
+    const bool linuxAvailable = PlayerController::isLinuxAudioEngineAvailable();
+    const QList<AlsaCardInfo> alsaCards = linuxAvailable ? LinuxHardwareProbe::enumerateAlsaCards() : QList<AlsaCardInfo>{};
+    const QList<PipeWireSinkInfo> pwSinks = linuxAvailable ? LinuxHardwareProbe::enumeratePipeWireSinks() : QList<PipeWireSinkInfo>{};
+    const QList<int> pwAllowedRates = linuxAvailable ? LinuxHardwareProbe::queryPipeWireAllowedRates() : QList<int>{};
+    const auto qtDevices = m_player->availableAudioDevices();
 
-    const auto devices = m_player->availableAudioDevices();
-    const QByteArray activeId = m_player->audioDevice().id();
-    int selectedIdx = 0;
-    for (int i = 0; i < devices.size(); ++i) {
-        const auto &d = devices[i];
-        const QString label = d.isDefault()
-                                  ? QStringLiteral("%1 (Predeterminado)").arg(d.description())
-                                  : d.description();
-        devCombo->addItem(label, d.id());
-        if (d.id() == activeId) {
-            selectedIdx = i;
-        }
+    // =========================================================================
+    // TAB 1: Salida, DAC y Ruta de Señal (Signal Path)
+    // =========================================================================
+    auto *outTab = new QWidget(tabs);
+    auto *outLayout = new QVBoxLayout(outTab);
+
+    auto *engineGroup = new QGroupBox(QStringLiteral("Motor de salida y DAC"), outTab);
+    auto *engineForm = new QFormLayout(engineGroup);
+    engineForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    engineForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+    auto *backendCombo = new QComboBox(engineGroup);
+    if (linuxAvailable) {
+        backendCombo->addItem(QStringLiteral("PipeWire Nativo (frecuencia nativa dinámica)"),
+                              static_cast<int>(AudioBackendType::PipeWireNative));
+        backendCombo->addItem(QStringLiteral("ALSA Directo Exclusivo (hw:X,Y — acceso directo al DAC)"),
+                              static_cast<int>(AudioBackendType::AlsaDirect));
     }
-    devCombo->setCurrentIndex(selectedIdx);
-    selectForm->addRow(QStringLiteral("Tarjeta activa:"), devCombo);
-    layout->addWidget(selectGroup);
+    backendCombo->addItem(QStringLiteral("Qt Multimedia (compatibilidad estándar)"),
+                          static_cast<int>(AudioBackendType::QtMultimedia));
+    const int curBackendIdx = backendCombo->findData(static_cast<int>(cfg.backend));
+    backendCombo->setCurrentIndex(curBackendIdx >= 0 ? curBackendIdx : 0);
 
-    auto *infoGroup = new QGroupBox(QStringLiteral("Especificaciones del dispositivo"), &dlg);
-    auto *infoForm = new QFormLayout(infoGroup);
-    infoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    infoForm->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    infoForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
-    infoForm->setVerticalSpacing(8);
+    auto *deviceCombo = new QComboBox(engineGroup);
+    deviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
-    auto makeValueLabel = [&](bool selectable = false) {
-        auto *lbl = new QLabel(infoGroup);
+    auto *bitPerfectCheck = new QCheckBox(
+        QStringLiteral("Modo Bit-Perfect (PCM entero bit-exacto, bypass automático de EQ/ReplayGain)"), engineGroup);
+    bitPerfectCheck->setChecked(cfg.bitPerfectMode);
+
+    auto *gaplessCheck = new QCheckBox(
+        QStringLiteral("Reproducción Gapless (sin pausas entre pistas consecutivas)"), engineGroup);
+    gaplessCheck->setChecked(cfg.gaplessPlayback);
+
+    auto *volModeCombo = new QComboBox(engineGroup);
+    volModeCombo->addItem(QStringLiteral("Software (DSP 64-bit)"), static_cast<int>(VolumeControlMode::Software));
+    volModeCombo->addItem(QStringLiteral("Hardware del DAC (ALSA Mixer)"), static_cast<int>(VolumeControlMode::HardwareAlsa));
+    volModeCombo->setCurrentIndex(volModeCombo->findData(static_cast<int>(cfg.volumeControlMode)));
+
+    auto *resamplerCombo = new QComboBox(engineGroup);
+    resamplerCombo->addItem(QStringLiteral("SoXR Muy Alta Calidad (28-bit)"), static_cast<int>(ResamplerQuality::SoXrVhq));
+    resamplerCombo->addItem(QStringLiteral("FFmpeg SWR Alta calidad"), static_cast<int>(ResamplerQuality::High));
+    resamplerCombo->addItem(QStringLiteral("FFmpeg SWR Rápida"), static_cast<int>(ResamplerQuality::Fast));
+    resamplerCombo->setCurrentIndex(resamplerCombo->findData(static_cast<int>(cfg.resamplerQuality)));
+
+    engineForm->addRow(QStringLiteral("Motor de audio:"), backendCombo);
+    engineForm->addRow(QStringLiteral("Dispositivo / DAC:"), deviceCombo);
+    engineForm->addRow(QStringLiteral("Fidelidad:"), bitPerfectCheck);
+    engineForm->addRow(QStringLiteral("Continuidad:"), gaplessCheck);
+    engineForm->addRow(QStringLiteral("Control de volumen:"), volModeCombo);
+    engineForm->addRow(QStringLiteral("Resampling:"), resamplerCombo);
+    outLayout->addWidget(engineGroup);
+
+    // Group 2: Live Signal Path & Kernel DAC specifications
+    auto *spGroup = new QGroupBox(QStringLiteral("Ruta de señal y hardware en vivo (Signal Path)"), outTab);
+    auto *spForm = new QFormLayout(spGroup);
+    spForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    spForm->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    spForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
+    spForm->setVerticalSpacing(7);
+
+    auto makeValLbl = [&](bool selectable = false) {
+        auto *lbl = new QLabel(spGroup);
         lbl->setWordWrap(true);
-        lbl->setMinimumWidth(380);
+        lbl->setMinimumWidth(420);
         lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         if (selectable) {
@@ -1990,77 +2105,507 @@ void MainWindow::showAudioDeviceDialog() {
         return lbl;
     };
 
-    auto *nameLbl = makeValueLabel();
-    auto *idLbl = makeValueLabel(true);
-    auto *defaultLbl = makeValueLabel();
-    auto *prefFmtLbl = makeValueLabel();
-    auto *rateRangeLbl = makeValueLabel();
-    auto *chanRangeLbl = makeValueLabel();
-    auto *formatsLbl = makeValueLabel();
-    auto *trackAudioLbl = makeValueLabel();
+    auto *spStatusLbl = makeValLbl();
+    QFont boldFont = spStatusLbl->font();
+    boldFont.setBold(true);
+    spStatusLbl->setFont(boldFont);
+    auto *spSourceLbl = makeValLbl();
+    auto *spDspLbl = makeValLbl();
+    auto *spEngineOutLbl = makeValLbl();
+    auto *spKernelHwLbl = makeValLbl();
+    auto *spCapsLbl = makeValLbl(true);
+    auto *spPwRatesLbl = makeValLbl();
 
-    infoForm->addRow(QStringLiteral("Nombre:"), nameLbl);
-    infoForm->addRow(QStringLiteral("ID del sistema:"), idLbl);
-    infoForm->addRow(QStringLiteral("Rol:"), defaultLbl);
-    infoForm->addRow(QStringLiteral("Formato preferido:"), prefFmtLbl);
-    infoForm->addRow(QStringLiteral("Rango de muestreo:"), rateRangeLbl);
-    infoForm->addRow(QStringLiteral("Canales soportados:"), chanRangeLbl);
-    infoForm->addRow(QStringLiteral("Formatos PCM:"), formatsLbl);
-    infoForm->addRow(QStringLiteral("Pista actual:"), trackAudioLbl);
-    layout->addWidget(infoGroup);
+    spForm->addRow(QStringLiteral("Estado:"), spStatusLbl);
+    spForm->addRow(QStringLiteral("Fuente (archivo):"), spSourceLbl);
+    spForm->addRow(QStringLiteral("Procesamiento DSP:"), spDspLbl);
+    spForm->addRow(QStringLiteral("Salida del motor:"), spEngineOutLbl);
+    spForm->addRow(QStringLiteral("DAC en kernel:"), spKernelHwLbl);
+    spForm->addRow(QStringLiteral("Capacidades del DAC:"), spCapsLbl);
+    if (linuxAvailable) {
+        spForm->addRow(QStringLiteral("PipeWire allowed-rates:"), spPwRatesLbl);
+    } else {
+        spPwRatesLbl->hide();
+    }
+    outLayout->addWidget(spGroup);
+    outLayout->addStretch();
 
-    auto populateInfo = [&](int idx) {
-        if (idx < 0 || idx >= devices.size()) return;
-        const auto &d = devices[idx];
-        const auto pf = d.preferredFormat();
-        nameLbl->setText(d.description());
-        idLbl->setText(QString::fromUtf8(d.id()));
-        defaultLbl->setText(d.isDefault() ? QStringLiteral("Dispositivo predeterminado del sistema")
-                                          : QStringLiteral("Dispositivo secundario"));
-        prefFmtLbl->setText(QStringLiteral("%1 • %2 • %3")
-                                .arg(formatSampleRateKHz(pf.sampleRate()),
-                                     PlayerController::sampleFormatName(pf.sampleFormat()),
-                                     formatChannelsLabel(pf.channelCount())));
-        rateRangeLbl->setText(QStringLiteral("%1 – %2")
-                                  .arg(formatSampleRateKHz(d.minimumSampleRate()),
-                                       formatSampleRateKHz(d.maximumSampleRate())));
-        chanRangeLbl->setText(QStringLiteral("%1 – %2 canales")
-                                  .arg(d.minimumChannelCount())
-                                  .arg(d.maximumChannelCount()));
-        QStringList fmts;
-        for (const auto f : d.supportedSampleFormats()) {
-            fmts << PlayerController::sampleFormatName(f);
-        }
-        formatsLbl->setText(fmts.join(QStringLiteral(", ")));
+    tabs->addTab(outTab, themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
+                 QStringLiteral("Salida y Signal Path"));
 
-        if (const auto cur = m_player->currentTrack()) {
-            QString tInfo = cur->formatBadge();
-            if (cur->sampleRate > 0) {
-                tInfo += QStringLiteral(" • %1").arg(formatSampleRateKHz(cur->sampleRate));
-            }
-            trackAudioLbl->setText(tInfo);
-        } else {
-            trackAudioLbl->setText(QStringLiteral("Ninguna pista reproduciéndose"));
-        }
-        infoGroup->updateGeometry();
-        dlg.adjustSize();
+    // =========================================================================
+    // TAB 2: Ecualizador gráfico (10 bandas) y ReplayGain
+    // =========================================================================
+    auto *eqTab = new QWidget(tabs);
+    auto *eqLayout = new QVBoxLayout(eqTab);
+
+    auto *bpNoticeLbl = new QLabel(
+        QStringLiteral("ℹ El modo Bit-Perfect está activado: el ecualizador y ReplayGain quedan en bypass automático para preservar la señal intacta."),
+        eqTab);
+    bpNoticeLbl->setWordWrap(true);
+    bpNoticeLbl->setFrameShape(QFrame::StyledPanel);
+    bpNoticeLbl->setMargin(8);
+    eqLayout->addWidget(bpNoticeLbl);
+
+    auto *eqGroup = new QGroupBox(QStringLiteral("Ecualizador gráfico de 10 bandas (64-bit biquad)"), eqTab);
+    auto *eqGroupLayout = new QVBoxLayout(eqGroup);
+
+    auto *eqTopBar = new QHBoxLayout();
+    auto *eqEnableCheck = new QCheckBox(QStringLiteral("Activar ecualizador"), eqGroup);
+    eqEnableCheck->setChecked(cfg.eq.enabled);
+    auto *presetCombo = new QComboBox(eqGroup);
+    presetCombo->addItem(QStringLiteral("Personalizado"));
+    const auto presets = AudioDsp::eqPresets();
+    for (auto it = presets.constBegin(); it != presets.constEnd(); ++it) {
+        presetCombo->addItem(it.key());
+    }
+    auto *eqResetBtn = new QPushButton(QStringLiteral("Restablecer plano"), eqGroup);
+    eqTopBar->addWidget(eqEnableCheck);
+    eqTopBar->addStretch();
+    eqTopBar->addWidget(new QLabel(QStringLiteral("Preajuste:"), eqGroup));
+    eqTopBar->addWidget(presetCombo);
+    eqTopBar->addWidget(eqResetBtn);
+    eqGroupLayout->addLayout(eqTopBar);
+
+    auto *slidersGrid = new QGridLayout();
+    slidersGrid->setHorizontalSpacing(8);
+    slidersGrid->setVerticalSpacing(4);
+
+    auto formatDb = [](double db) {
+        return QStringLiteral("%1%2 dB")
+            .arg(db > 0.05 ? QStringLiteral("+") : QString())
+            .arg(QString::number(db, 'f', 1));
     };
 
-    populateInfo(devCombo->currentIndex());
+    // Column 0 = Preamp, Columns 1..10 = 10 ISO bands
+    auto *preampValLbl = new QLabel(formatDb(cfg.eq.preampDb), eqGroup);
+    preampValLbl->setAlignment(Qt::AlignCenter);
+    auto *preampSlider = new QSlider(Qt::Vertical, eqGroup);
+    preampSlider->setRange(-120, 120);
+    preampSlider->setSingleStep(5);
+    preampSlider->setPageStep(10);
+    preampSlider->setTickPosition(QSlider::TicksBothSides);
+    preampSlider->setTickInterval(60);
+    preampSlider->setMinimumHeight(150);
+    preampSlider->setValue(qRound(cfg.eq.preampDb * 10.0));
+    auto *preampNameLbl = new QLabel(QStringLiteral("Preamp"), eqGroup);
+    preampNameLbl->setAlignment(Qt::AlignCenter);
+    QFont preFont = preampNameLbl->font();
+    preFont.setBold(true);
+    preampNameLbl->setFont(preFont);
 
-    connect(devCombo, &QComboBox::currentIndexChanged, &dlg, [&](int idx) {
-        populateInfo(idx);
-        if (idx >= 0 && idx < devices.size()) {
-            m_player->setAudioDevice(devices[idx]);
-            QSettings().setValue(QStringLiteral("audio/deviceId"), devices[idx].id());
-            updateAudioDeviceInfo();
+    slidersGrid->addWidget(preampValLbl, 0, 0, Qt::AlignCenter);
+    slidersGrid->addWidget(preampSlider, 1, 0, Qt::AlignCenter);
+    slidersGrid->addWidget(preampNameLbl, 2, 0, Qt::AlignCenter);
+
+    std::array<QSlider *, 10> bandSliders{};
+    std::array<QLabel *, 10> bandValLabels{};
+    const QStringList bandLabels = {
+        QStringLiteral("31 Hz"), QStringLiteral("62 Hz"), QStringLiteral("125 Hz"),
+        QStringLiteral("250 Hz"), QStringLiteral("500 Hz"), QStringLiteral("1 kHz"),
+        QStringLiteral("2 kHz"), QStringLiteral("4 kHz"), QStringLiteral("8 kHz"),
+        QStringLiteral("16 kHz")
+    };
+
+    for (int i = 0; i < 10; ++i) {
+        auto *valLbl = new QLabel(formatDb(cfg.eq.bandGainsDb[i]), eqGroup);
+        valLbl->setAlignment(Qt::AlignCenter);
+        auto *slider = new QSlider(Qt::Vertical, eqGroup);
+        slider->setRange(-120, 120);
+        slider->setSingleStep(5);
+        slider->setPageStep(10);
+        slider->setTickPosition(QSlider::TicksRight);
+        slider->setTickInterval(60);
+        slider->setMinimumHeight(150);
+        slider->setValue(qRound(cfg.eq.bandGainsDb[i] * 10.0));
+        auto *freqLbl = new QLabel(bandLabels[i], eqGroup);
+        freqLbl->setAlignment(Qt::AlignCenter);
+
+        slidersGrid->addWidget(valLbl, 0, i + 1, Qt::AlignCenter);
+        slidersGrid->addWidget(slider, 1, i + 1, Qt::AlignCenter);
+        slidersGrid->addWidget(freqLbl, 2, i + 1, Qt::AlignCenter);
+        bandSliders[i] = slider;
+        bandValLabels[i] = valLbl;
+    }
+
+    eqGroupLayout->addLayout(slidersGrid);
+    eqLayout->addWidget(eqGroup);
+
+    // ReplayGain group
+    auto *rgGroup = new QGroupBox(QStringLiteral("ReplayGain (normalización de sonoridad sin compresión)"), eqTab);
+    auto *rgForm = new QFormLayout(rgGroup);
+    rgForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    auto *rgModeCombo = new QComboBox(rgGroup);
+    rgModeCombo->addItem(QStringLiteral("Desactivado"), static_cast<int>(ReplayGainMode::Off));
+    rgModeCombo->addItem(QStringLiteral("Por pista (Track Gain)"), static_cast<int>(ReplayGainMode::Track));
+    rgModeCombo->addItem(QStringLiteral("Por álbum (Album Gain — preserva dinámica del álbum)"), static_cast<int>(ReplayGainMode::Album));
+    rgModeCombo->setCurrentIndex(rgModeCombo->findData(static_cast<int>(cfg.replayGainMode)));
+
+    auto *rgPreRow = new QHBoxLayout();
+    auto *rgPreSlider = new QSlider(Qt::Horizontal, rgGroup);
+    rgPreSlider->setRange(-120, 120);
+    rgPreSlider->setValue(qRound(cfg.replayGainPreampDb * 10.0));
+    auto *rgPreValLbl = new QLabel(formatDb(cfg.replayGainPreampDb), rgGroup);
+    rgPreValLbl->setMinimumWidth(68);
+    rgPreRow->addWidget(rgPreSlider, 1);
+    rgPreRow->addWidget(rgPreValLbl);
+
+    rgForm->addRow(QStringLiteral("Modo ReplayGain:"), rgModeCombo);
+    rgForm->addRow(QStringLiteral("Preamplificación:"), rgPreRow);
+    eqLayout->addWidget(rgGroup);
+    eqLayout->addStretch();
+
+    tabs->addTab(eqTab, themeIcon(QStringLiteral("view-media-equalizer"), QStyle::SP_MediaVolume),
+                 QStringLiteral("Ecualizador y ReplayGain"));
+
+    // =========================================================================
+    // Helper lambdas for populating devices, syncing settings, & live refresh
+    // =========================================================================
+    bool updatingUi = false;
+
+    auto populateDeviceCombo = [&](AudioBackendType backend) {
+        updatingUi = true;
+        deviceCombo->clear();
+
+        if (backend == AudioBackendType::PipeWireNative) {
+            deviceCombo->addItem(QStringLiteral("Predeterminado del sistema (PipeWire)"), QString());
+            int selectIdx = 0;
+            for (const auto &s : pwSinks) {
+                QString label = s.description.isEmpty() ? s.name : s.description;
+                if (s.isDefault) label += QStringLiteral(" (Predeterminado)");
+                if (!s.sampleSpec.isEmpty()) label += QStringLiteral("  [%1]").arg(s.sampleSpec);
+                deviceCombo->addItem(label, s.name);
+                if (!cfg.pipewireTarget.isEmpty() && s.name == cfg.pipewireTarget) {
+                    selectIdx = deviceCombo->count() - 1;
+                }
+            }
+            deviceCombo->setCurrentIndex(selectIdx);
+        } else if (backend == AudioBackendType::AlsaDirect) {
+            int selectIdx = 0;
+            for (int i = 0; i < alsaCards.size(); ++i) {
+                const auto &c = alsaCards[i];
+                deviceCombo->addItem(c.displayName(), c.hwId);
+                if (!cfg.alsaDevice.isEmpty() && c.hwId == cfg.alsaDevice) {
+                    selectIdx = i;
+                }
+            }
+            if (alsaCards.isEmpty()) {
+                deviceCombo->addItem(QStringLiteral("No se detectaron dispositivos ALSA hw:X,Y"), QString());
+            } else {
+                deviceCombo->setCurrentIndex(selectIdx);
+            }
+        } else {
+            const QByteArray activeId = m_player->audioDevice().id();
+            int selectIdx = 0;
+            for (int i = 0; i < qtDevices.size(); ++i) {
+                const auto &d = qtDevices[i];
+                const QString label = d.isDefault()
+                                          ? QStringLiteral("%1 (Predeterminado)").arg(d.description())
+                                          : d.description();
+                deviceCombo->addItem(label, d.id());
+                if (d.id() == activeId) selectIdx = i;
+            }
+            deviceCombo->setCurrentIndex(selectIdx);
         }
+
+        const bool isLinux = (backend != AudioBackendType::QtMultimedia);
+        bitPerfectCheck->setEnabled(isLinux);
+        gaplessCheck->setEnabled(isLinux);
+        volModeCombo->setEnabled(isLinux);
+        resamplerCombo->setEnabled(isLinux);
+        eqGroup->setEnabled(isLinux);
+        rgGroup->setEnabled(isLinux);
+        updatingUi = false;
+    };
+
+    auto refreshSignalPathUi = [&]() {
+        const auto backend = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
+        bpNoticeLbl->setVisible(backend != AudioBackendType::QtMultimedia && bitPerfectCheck->isChecked());
+
+        if (linuxAvailable && !pwAllowedRates.isEmpty()) {
+            QStringList rStrs;
+            for (int r : pwAllowedRates) rStrs << formatSampleRateKHz(r);
+            spPwRatesLbl->setText(rStrs.join(QStringLiteral(", ")));
+        } else if (linuxAvailable) {
+            spPwRatesLbl->setText(QStringLiteral("No disponible (pw-metadata)"));
+        }
+
+        const SignalPathInfo sp = m_player->signalPath();
+
+        if (backend == AudioBackendType::QtMultimedia) {
+            spStatusLbl->setText(QStringLiteral("Modo Qt Multimedia (compatibilidad general)"));
+            const int idx = deviceCombo->currentIndex();
+            if (idx >= 0 && idx < qtDevices.size()) {
+                const auto &d = qtDevices[idx];
+                const auto pf = d.preferredFormat();
+                QStringList fmts;
+                for (const auto f : d.supportedSampleFormats()) {
+                    fmts << PlayerController::sampleFormatName(f);
+                }
+                spEngineOutLbl->setText(QStringLiteral("%1 • %2 • %3 • %4")
+                                            .arg(d.description(),
+                                                 formatSampleRateKHz(pf.sampleRate()),
+                                                 PlayerController::sampleFormatName(pf.sampleFormat()),
+                                                 formatChannelsLabel(pf.channelCount())));
+                spCapsLbl->setText(QStringLiteral("Frecuencias: %1 – %2 • Formatos: %3")
+                                       .arg(formatSampleRateKHz(d.minimumSampleRate()),
+                                            formatSampleRateKHz(d.maximumSampleRate()),
+                                            fmts.join(QStringLiteral(", "))));
+            }
+            spDspLbl->setText(QStringLiteral("Desactivado (usar PipeWire Nativo o ALSA Directo para EQ/Bit-Perfect)"));
+            spKernelHwLbl->setText(QStringLiteral("Gestionado por el sistema operativo"));
+        } else {
+            if (sp.isBitPerfect) {
+                spStatusLbl->setText(QStringLiteral("✓ BIT-PERFECT VERIFICADO — Señal íntegra sin alteración hasta el DAC"));
+            } else if (m_player->isPlaying()) {
+                QStringList reasons;
+                if (!sp.bitPerfectRequested) reasons << QStringLiteral("Modo Bit-Perfect desactivado");
+                if (sp.eqActive) reasons << QStringLiteral("EQ activo");
+                if (sp.replayGainActive) reasons << QStringLiteral("ReplayGain activo");
+                if (sp.resamplingActive) reasons << QStringLiteral("Resampling (%1)").arg(sp.resamplerLabel);
+                if (sp.softwareVolumeActive) reasons << QStringLiteral("Volumen por software");
+                if (sp.hardwareRunning && sp.hardwareRate > 0 && sp.sourceSampleRate > 0 &&
+                    sp.hardwareRate != sp.sourceSampleRate) {
+                    reasons << QStringLiteral("DAC operando a %1").arg(formatSampleRateKHz(sp.hardwareRate));
+                }
+                spStatusLbl->setText(QStringLiteral("● Reproducción activa (%1)")
+                                         .arg(reasons.isEmpty() ? sp.backendName : reasons.join(QStringLiteral(" • "))));
+            } else {
+                spStatusLbl->setText(QStringLiteral("○ En espera — %1%2")
+                                         .arg(sp.backendName,
+                                              bitPerfectCheck->isChecked() ? QStringLiteral(" (Bit-Perfect listo)") : QString()));
+            }
+
+            QStringList dspParts;
+            if (bitPerfectCheck->isChecked()) {
+                dspParts << QStringLiteral("Bypass total (PCM S32 entero bit-exacto)");
+            } else {
+                dspParts << (sp.eqActive ? QStringLiteral("EQ 10 bandas activo") : QStringLiteral("EQ desactivado"));
+                if (sp.replayGainActive) {
+                    dspParts << QStringLiteral("ReplayGain (%1)").arg(formatDb(sp.appliedReplayGainDb));
+                }
+                dspParts << (sp.hardwareMixerActive ? QStringLiteral("Volumen Hardware DAC")
+                                                    : QStringLiteral("Volumen Software 64-bit"));
+            }
+            if (sp.resamplingActive) {
+                dspParts << QStringLiteral("Resampling: %1").arg(sp.resamplerLabel);
+            } else if (!sp.resamplerLabel.isEmpty()) {
+                dspParts << sp.resamplerLabel;
+            }
+            if (sp.gaplessArmed) {
+                dspParts << QStringLiteral("Gapless precargado");
+            }
+            spDspLbl->setText(dspParts.join(QStringLiteral(" • ")));
+
+            spEngineOutLbl->setText(
+                sp.outputSampleRate > 0
+                    ? QStringLiteral("%1 • %2 • %3 • %4")
+                          .arg(sp.backendName,
+                               sp.outputDeviceName.isEmpty() ? QStringLiteral("Predeterminado") : sp.outputDeviceName,
+                               formatSampleRateKHz(sp.outputSampleRate),
+                               sp.outputFormat)
+                    : QStringLiteral("%1 • %2 (en espera)")
+                          .arg(sp.backendName,
+                               deviceCombo->currentText()));
+
+            if (sp.hardwareDetected && sp.hardwareRunning) {
+                spKernelHwLbl->setText(
+                    QStringLiteral("ACTIVO • %1 • %2 • period %3 frames / buffer %4 frames")
+                        .arg(sp.hardwareFormat,
+                             formatSampleRateKHz(sp.hardwareRate))
+                        .arg(sp.hardwarePeriodSize)
+                        .arg(sp.hardwareBufferSize));
+            } else if (sp.hardwareDetected) {
+                spKernelHwLbl->setText(QStringLiteral("DAC detectado (en reposo / cerrado)"));
+            } else {
+                spKernelHwLbl->setText(QStringLiteral("Sin stream PCM abierto en /proc/asound"));
+            }
+
+            // Show selected DAC hardware capabilities
+            QString capsText = QStringLiteral("Sin datos de hardware USB/ALSA para esta salida.");
+            const AlsaCardInfo *matchedCard = nullptr;
+            if (backend == AudioBackendType::AlsaDirect) {
+                const QString hw = deviceCombo->currentData().toString();
+                for (const auto &c : alsaCards) {
+                    if (c.hwId == hw) {
+                        matchedCard = &c;
+                        break;
+                    }
+                }
+            } else {
+                const QString sinkName = deviceCombo->currentData().toString();
+                for (const auto &c : alsaCards) {
+                    if (!sinkName.isEmpty() && c.pipewireSink == sinkName) {
+                        matchedCard = &c;
+                        break;
+                    }
+                }
+                if (!matchedCard && !alsaCards.isEmpty()) {
+                    // Fallback to currently active card if default sink
+                    if (auto active = LinuxHardwareProbe::findActiveHardwareCard(sinkName)) {
+                        for (const auto &c : alsaCards) {
+                            if (c.cardIndex == active->cardIndex && c.deviceIndex == active->deviceIndex) {
+                                matchedCard = &c;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (matchedCard) {
+                QStringList rList;
+                for (int r : matchedCard->supportedRates) rList << formatSampleRateKHz(r);
+                capsText = QStringLiteral("%1 (%2)\nFormatos PCM: %3\nFrecuencias nativas: %4\nMezclador hardware: %5")
+                               .arg(matchedCard->cardName,
+                                    matchedCard->hwId,
+                                    matchedCard->supportedFormats.isEmpty() ? QStringLiteral("Estándar ALSA") : matchedCard->supportedFormats.join(QStringLiteral(", ")),
+                                    rList.isEmpty() ? QStringLiteral("Estándar ALSA") : rList.join(QStringLiteral(", ")),
+                                    matchedCard->mixerControl.isEmpty() ? QStringLiteral("No detectado") : matchedCard->mixerControl);
+            }
+            spCapsLbl->setText(capsText);
+        }
+
+        if (sp.sourceSampleRate > 0) {
+            QString sText = QStringLiteral("%1 • %2-bit • %3 • %4")
+                                .arg(sp.sourceCodec.isEmpty() ? QStringLiteral("PCM") : sp.sourceCodec)
+                                .arg(sp.sourceBitDepth > 0 ? sp.sourceBitDepth : 16)
+                                .arg(formatSampleRateKHz(sp.sourceSampleRate),
+                                     formatChannelsLabel(sp.sourceChannels > 0 ? sp.sourceChannels : 2));
+            if (sp.sourceBitrateKbps > 0) {
+                sText += QStringLiteral(" • %1 kbps").arg(sp.sourceBitrateKbps);
+            }
+            spSourceLbl->setText(sText);
+        } else if (const auto cur = m_player->currentTrack()) {
+            spSourceLbl->setText(QStringLiteral("%1 • %2")
+                                     .arg(cur->formatBadge(),
+                                          cur->sampleRate > 0 ? formatSampleRateKHz(cur->sampleRate) : QStringLiteral("-")));
+        } else {
+            spSourceLbl->setText(QStringLiteral("Ninguna pista reproduciéndose"));
+        }
+
+        spGroup->updateGeometry();
+    };
+
+    auto applySettingsFromUi = [&]() {
+        if (updatingUi) return;
+        cfg.backend = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
+        if (cfg.backend == AudioBackendType::PipeWireNative) {
+            cfg.pipewireTarget = deviceCombo->currentData().toString();
+        } else if (cfg.backend == AudioBackendType::AlsaDirect) {
+            cfg.alsaDevice = deviceCombo->currentData().toString();
+            for (const auto &c : alsaCards) {
+                if (c.hwId == cfg.alsaDevice) {
+                    cfg.alsaCardIndex = c.cardIndex;
+                    break;
+                }
+            }
+        } else {
+            const int idx = deviceCombo->currentIndex();
+            if (idx >= 0 && idx < qtDevices.size()) {
+                m_player->setAudioDevice(qtDevices[idx]);
+                QSettings().setValue(QStringLiteral("audio/deviceId"), qtDevices[idx].id());
+            }
+        }
+
+        cfg.bitPerfectMode = bitPerfectCheck->isChecked();
+        cfg.gaplessPlayback = gaplessCheck->isChecked();
+        cfg.volumeControlMode = static_cast<VolumeControlMode>(volModeCombo->currentData().toInt());
+        cfg.resamplerQuality = static_cast<ResamplerQuality>(resamplerCombo->currentData().toInt());
+
+        cfg.eq.enabled = eqEnableCheck->isChecked();
+        cfg.eq.preampDb = preampSlider->value() / 10.0;
+        for (int i = 0; i < 10; ++i) {
+            cfg.eq.bandGainsDb[i] = bandSliders[i]->value() / 10.0;
+        }
+        cfg.replayGainMode = static_cast<ReplayGainMode>(rgModeCombo->currentData().toInt());
+        cfg.replayGainPreampDb = rgPreSlider->value() / 10.0;
+
+        m_player->setAudioEngineSettings(cfg);
+        updateAudioDeviceInfo();
+        refreshSignalPathUi();
+    };
+
+    populateDeviceCombo(cfg.backend);
+    refreshSignalPathUi();
+
+    // Wire Tab 1 controls
+    connect(backendCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) {
+        const auto b = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
+        populateDeviceCombo(b);
+        applySettingsFromUi();
+        dlg.adjustSize();
     });
+    connect(deviceCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applySettingsFromUi(); });
+    connect(bitPerfectCheck, &QCheckBox::toggled, &dlg, [&](bool) { applySettingsFromUi(); });
+    connect(gaplessCheck, &QCheckBox::toggled, &dlg, [&](bool) { applySettingsFromUi(); });
+    connect(volModeCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applySettingsFromUi(); });
+    connect(resamplerCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applySettingsFromUi(); });
+
+    // Wire Tab 2 controls (live real-time EQ & ReplayGain)
+    connect(eqEnableCheck, &QCheckBox::toggled, &dlg, [&](bool) { applySettingsFromUi(); });
+    connect(preampSlider, &QSlider::valueChanged, &dlg, [&](int val) {
+        preampValLbl->setText(formatDb(val / 10.0));
+        applySettingsFromUi();
+    });
+    for (int i = 0; i < 10; ++i) {
+        connect(bandSliders[i], &QSlider::valueChanged, &dlg, [&, i](int val) {
+            bandValLabels[i]->setText(formatDb(val / 10.0));
+            if (!updatingUi) {
+                updatingUi = true;
+                presetCombo->setCurrentIndex(0);
+                updatingUi = false;
+                applySettingsFromUi();
+            }
+        });
+    }
+    connect(presetCombo, &QComboBox::currentTextChanged, &dlg, [&](const QString &presetName) {
+        if (updatingUi || !presets.contains(presetName)) return;
+        const auto gains = presets.value(presetName);
+        updatingUi = true;
+        for (int i = 0; i < 10; ++i) {
+            bandSliders[i]->setValue(qRound(gains[i] * 10.0));
+            bandValLabels[i]->setText(formatDb(gains[i]));
+        }
+        eqEnableCheck->setChecked(true);
+        updatingUi = false;
+        applySettingsFromUi();
+    });
+    connect(eqResetBtn, &QPushButton::clicked, &dlg, [&]() {
+        updatingUi = true;
+        preampSlider->setValue(0);
+        preampValLbl->setText(formatDb(0.0));
+        for (int i = 0; i < 10; ++i) {
+            bandSliders[i]->setValue(0);
+            bandValLabels[i]->setText(formatDb(0.0));
+        }
+        presetCombo->setCurrentText(QStringLiteral("Plano (Flat)"));
+        updatingUi = false;
+        applySettingsFromUi();
+    });
+    connect(rgModeCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applySettingsFromUi(); });
+    connect(rgPreSlider, &QSlider::valueChanged, &dlg, [&](int val) {
+        rgPreValLbl->setText(formatDb(val / 10.0));
+        applySettingsFromUi();
+    });
+
+    // Live 1-second refresh of /proc/asound hardware DAC status while dialog is open
+    auto *liveTimer = new QTimer(&dlg);
+    liveTimer->setInterval(1000);
+    connect(liveTimer, &QTimer::timeout, &dlg, [&]() {
+        m_player->refreshSignalPath();
+        refreshSignalPathUi();
+    });
+    connect(m_player, &PlayerController::signalPathChanged, &dlg, [&](const SignalPathInfo &) {
+        refreshSignalPathUi();
+    });
+    liveTimer->start();
 
     auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
-    layout->addWidget(btns);
+    rootLayout->addWidget(btns);
 
+    dlg.adjustSize();
     dlg.exec();
 }
 
@@ -2069,11 +2614,14 @@ void MainWindow::showAboutDialog() {
         this,
         QStringLiteral("Acerca de Music Player Qt"),
         QStringLiteral(
-            "<h3>Music Player Qt 1.0</h3>"
+            "<h3>Music Player Qt 1.3</h3>"
             "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
-            "<p>Incluye biblioteca SQLite con escaneo en segundo plano, lectura de etiquetas y carátulas "
-            "con TagLib, playlists personalizadas e importación/exportación M3U, integración MPRIS2 "
-            "para KDE, letras sincronizadas (.lrc) y visualizador FFT de espectro/forma de onda en vivo.</p>"));
+            "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa), "
+            "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
+            "resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), ReplayGain, "
+            "control de volumen por hardware del DAC y monitor de ruta de señal en vivo.</p>"
+            "<p>Incluye además biblioteca SQLite con escaneo en segundo plano, TagLib, playlists M3U, "
+            "MPRIS2, letras sincronizadas (.lrc) y visualizador FFT.</p>"));
 }
 
 void MainWindow::saveSettings() {
