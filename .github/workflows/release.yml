@@ -1,0 +1,204 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux (x86_64 AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
+            libfontconfig1-dev libdbus-1-dev libxcb-cursor0 \
+            libpulse-dev libasound2-dev libva-dev \
+            libsqlite3-dev zlib1g-dev libutfcpp-dev \
+            file patchelf
+
+      - name: Build & install TagLib 2.0.2
+        run: |
+          wget -q https://github.com/taglib/taglib/releases/download/v2.0.2/taglib-2.0.2.tar.gz
+          tar -xzf taglib-2.0.2.tar.gz
+          cmake -S taglib-2.0.2 -B taglib-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build taglib-build --parallel
+          sudo cmake --install taglib-build
+          sudo ldconfig
+          rm -rf taglib-2.0.2 taglib-2.0.2.tar.gz taglib-build
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'linux'
+          target: 'desktop'
+          arch: 'linux_gcc_64'
+          modules: 'qtmultimedia qtimageformats'
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build --parallel
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package AppImage
+        run: |
+          DESTDIR="${PWD}/AppDir" cmake --install build
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export QMAKE="$(command -v qmake6 || command -v qmake)"
+          export EXTRA_QT_PLUGINS="multimedia;sqldrivers;iconengines;imageformats"
+          export NO_STRIP=1
+
+          ./linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
+            --desktop-file AppDir/usr/share/applications/music-player-qt.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/music-player-qt.svg \
+            --plugin qt \
+            --output appimage
+
+          rm -f linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          mkdir -p artifacts
+          mv ./*.AppImage "artifacts/music-player-qt-${VERSION}-linux-x86_64.AppImage"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-player-qt-linux
+          path: artifacts/*.AppImage
+
+  build-windows:
+    name: Windows (x64 Portable ZIP)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-multimedia
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-taglib
+            zip
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package portable Windows bundle
+        run: |
+          mkdir -p dist/music-player-qt
+          cp build/music-player-qt.exe README.md LICENSE dist/music-player-qt/
+
+          windeployqt-qt6 --release --no-translations --no-compiler-runtime dist/music-player-qt/music-player-qt.exe
+
+          # Ensure multimedia & sqlite plugins are bundled
+          QT_PLUGINS_DIR="$(qmake6 -query QT_INSTALL_PLUGINS)"
+          mkdir -p dist/music-player-qt/multimedia dist/music-player-qt/sqldrivers
+          if [ -d "$QT_PLUGINS_DIR/multimedia" ]; then
+            cp -f "$QT_PLUGINS_DIR/multimedia/"*.dll dist/music-player-qt/multimedia/ || true
+          fi
+          if [ -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" ]; then
+            cp -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" dist/music-player-qt/sqldrivers/
+          fi
+
+          # Copy all transitive UCRT64 DLL dependencies (TagLib, FFmpeg, SQLite, MinGW, etc.)
+          copy_deps() {
+            local target="$1"
+            ldd "$target" 2>/dev/null | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
+              local base
+              base="$(basename "$dll")"
+              if [ ! -f "dist/music-player-qt/$base" ]; then
+                cp -f "$dll" "dist/music-player-qt/$base"
+              fi
+            done
+          }
+
+          for pass in 1 2 3; do
+            find dist/music-player-qt -type f \( -name "*.exe" -o -name "*.dll" \) | while read -r bin; do
+              copy_deps "$bin"
+            done
+          done
+
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          mkdir -p artifacts
+          (cd dist && zip -r "../artifacts/music-player-qt-${VERSION}-windows-x64.zip" music-player-qt)
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-player-qt-windows
+          path: artifacts/*.zip
+
+  release:
+    name: Create GitHub Release
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: music-player-qt-linux
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: music-player-qt-windows
+          path: release-assets
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*

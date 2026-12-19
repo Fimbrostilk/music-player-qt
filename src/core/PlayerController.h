@@ -1,0 +1,108 @@
+#pragma once
+
+#include "models/Track.h"
+
+#include <QAudioBuffer>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+#include <QAudioBufferOutput>
+#endif
+#include <QAudioOutput>
+#include <QList>
+#include <QMediaPlayer>
+#include <QObject>
+#include <QVector>
+#include <optional>
+
+namespace music {
+
+class PlayerController : public QObject {
+    Q_OBJECT
+
+public:
+    explicit PlayerController(QObject *parent = nullptr);
+    ~PlayerController() override;
+
+    // Queue management
+    void setQueueAndPlay(const QList<Track> &tracks, int startIndex = 0);
+    void setQueue(const QList<Track> &tracks, int startIndex = -1);
+    void enqueueTracks(const QList<Track> &tracks);
+    void enqueueNext(const Track &track);
+    void playQueueIndex(int index);
+    void removeQueueItem(int index);
+    void moveQueueItem(int fromIndex, int toIndex);
+    void clearQueue();
+    void updateTrackMetadata(const Track &updated);
+
+    const QList<Track> &queue() const { return m_queue; }
+    int currentIndex() const { return m_currentIndex; }
+    std::optional<Track> currentTrack() const;
+
+    // Playback state & controls
+    QMediaPlayer::PlaybackState playbackState() const;
+    bool isPlaying() const;
+    qint64 positionMs() const;
+    qint64 durationMs() const;
+    float volume() const;
+    bool isMuted() const;
+    bool isShuffle() const { return m_shuffle; }
+    RepeatMode repeatMode() const { return m_repeatMode; }
+
+    bool canGoNext() const;
+    bool canGoPrevious() const;
+
+public slots:
+    void play();
+    void pause();
+    void togglePlayPause();
+    void stop();
+    void next();
+    void previous();
+    void seek(qint64 positionMs);
+    void setVolume(float volume);
+    void setMuted(bool muted);
+    void setShuffle(bool enabled);
+    void setRepeatMode(music::RepeatMode mode);
+    void cycleRepeatMode();
+
+signals:
+    void currentTrackChanged(const std::optional<music::Track> &track, int queueIndex);
+    void playbackStateChanged(QMediaPlayer::PlaybackState state);
+    void positionChanged(qint64 positionMs);
+    void durationChanged(qint64 durationMs);
+    void seeked(qint64 positionMs);
+    void volumeChanged(float volume);
+    void mutedChanged(bool muted);
+    void queueChanged();
+    void shuffleChanged(bool enabled);
+    void repeatModeChanged(music::RepeatMode mode);
+    void trackStartedPlaying(const music::Track &track);
+    void playbackError(const QString &errorMessage);
+    void audioSamplesReady(const QVector<float> &monoSamples, int sampleRate);
+
+private slots:
+    void onMediaStatusChanged(QMediaPlayer::MediaStatus status);
+    void onAudioBufferReceived(const QAudioBuffer &buffer);
+
+private:
+    void loadCurrentIndex(bool autoPlay);
+    void rebuildShuffleOrder(int anchorIndex);
+    int nextIndex() const;
+    int previousIndex() const;
+
+    QMediaPlayer *m_player = nullptr;
+    QAudioOutput *m_audioOutput = nullptr;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QAudioBufferOutput *m_bufferOutput = nullptr;
+#endif
+
+    QList<Track> m_queue;
+    int m_currentIndex = -1;
+    bool m_shuffle = false;
+    RepeatMode m_repeatMode = RepeatMode::Off;
+
+    // Shuffle ordering stores indices into m_queue
+    QList<int> m_shuffleOrder;
+    int m_shufflePos = -1;
+};
+
+} // namespace music

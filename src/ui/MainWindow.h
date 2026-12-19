@@ -1,0 +1,184 @@
+#pragma once
+
+#include "core/LibraryDatabase.h"
+#include "core/LibraryScanner.h"
+#ifdef HAVE_MPRIS
+#include "core/MprisAdaptor.h"
+#endif
+#include "core/PlayerController.h"
+#include "models/Track.h"
+
+#include <QCloseEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMainWindow>
+#include <QSystemTrayIcon>
+
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QProgressBar;
+class QPushButton;
+class QSlider;
+class QSplitter;
+class QTabWidget;
+class QTableWidget;
+
+namespace music {
+
+class LyricsWidget;
+class VisualizerWidget;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    void openPaths(const QStringList &paths);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+
+private slots:
+    // Navigation & library
+    void onNavSelectionChanged();
+    void onPlaylistSelectionChanged();
+    void onGroupFilterSelectionChanged();
+    void refreshCurrentView();
+    void refreshPlaylistsSidebar();
+
+    // Library actions
+    void addMusicFolder();
+    void manageLibraryFolders();
+    void rescanLibrary();
+    void openAudioFiles();
+    void createNewPlaylist();
+    void importM3UPlaylist();
+    void exportCurrentM3U();
+    void showPlaylistContextMenu(const QPoint &pos);
+
+    // Track table actions
+    void onTrackDoubleClicked(int row, int col);
+    void onTrackCellClicked(int row, int col);
+    void showTrackContextMenu(const QPoint &pos);
+    void playAllVisible(bool shuffled);
+
+    // Scanner slots
+    void onScanStarted();
+    void onScanProgress(int current, int total, const QString &currentFile);
+    void onScanBatchReady(const QList<music::Track> &batch);
+    void onScanFinished(const QStringList &folders, const QSet<QString> &foundPaths, int updatedCount);
+
+    // Player slots
+    void onCurrentTrackChanged(const std::optional<music::Track> &track, int queueIndex);
+    void onPlaybackStateChanged(QMediaPlayer::PlaybackState state);
+    void onPositionChanged(qint64 posMs);
+    void onDurationChanged(qint64 durMs);
+    void onVolumeChanged(float volume);
+    void onMutedChanged(bool muted);
+    void onShuffleChanged(bool enabled);
+    void onRepeatModeChanged(music::RepeatMode mode);
+    void onQueueChanged();
+    void onTrackStartedPlaying(const music::Track &track);
+
+    // Queue panel actions
+    void playSelectedQueueItem();
+    void moveQueueItemUp();
+    void moveQueueItemDown();
+    void removeSelectedQueueItem();
+    void saveQueueAsPlaylist();
+
+    // Now playing / lyrics actions
+    void toggleCurrentTrackFavorite();
+    void loadCustomLrcFile();
+    void showAboutDialog();
+
+private:
+    enum class ViewMode {
+        AllTracks,
+        Artists,
+        Albums,
+        Favorites,
+        Playlist
+    };
+
+    void setupMenus();
+    void setupUi();
+    void setupTrayIcon();
+    QWidget *createLeftSidebar();
+    QWidget *createCenterPane();
+    QWidget *createRightPanel();
+    QWidget *createBottomPlayerBar();
+
+    void populateTracksTable(const QList<Track> &tracks);
+    void updateCoverLabels(const QString &coverPath);
+    QList<Track> selectedTableTracks() const;
+    QList<int> selectedTableRows() const;
+    void saveSettings();
+    void loadSettings();
+
+    // Core services
+    LibraryDatabase *m_db = nullptr;
+    LibraryScanner *m_scanner = nullptr;
+    PlayerController *m_player = nullptr;
+#ifdef HAVE_MPRIS
+    MprisService *m_mpris = nullptr;
+#endif
+    QSystemTrayIcon *m_trayIcon = nullptr;
+
+    // View state
+    ViewMode m_viewMode = ViewMode::AllTracks;
+    qint64 m_activePlaylistId = -1;
+    QString m_selectedArtist;
+    QString m_selectedAlbum;
+    QList<Track> m_visibleTracks;
+    bool m_seeking = false;
+
+    // Left sidebar
+    QListWidget *m_navList = nullptr;
+    QListWidget *m_playlistList = nullptr;
+    QProgressBar *m_scanProgress = nullptr;
+    QLabel *m_scanLabel = nullptr;
+
+    // Center pane
+    QLabel *m_viewHeaderLabel = nullptr;
+    QLineEdit *m_searchEdit = nullptr;
+    QSplitter *m_centerSplitter = nullptr;
+    QListWidget *m_groupList = nullptr;
+    QTableWidget *m_tracksTable = nullptr;
+
+    // Right panel
+    QTabWidget *m_rightTabs = nullptr;
+    QLabel *m_bigCoverLabel = nullptr;
+    QLabel *m_npTitleLabel = nullptr;
+    QLabel *m_npArtistLabel = nullptr;
+    QLabel *m_npAlbumLabel = nullptr;
+    QLabel *m_npTechLabel = nullptr;
+    QPushButton *m_npFavBtn = nullptr;
+    VisualizerWidget *m_visualizer = nullptr;
+    QListWidget *m_queueList = nullptr;
+    LyricsWidget *m_lyricsWidget = nullptr;
+
+    // Bottom player bar
+    QLabel *m_miniCoverLabel = nullptr;
+    QLabel *m_miniTitleLabel = nullptr;
+    QLabel *m_miniArtistLabel = nullptr;
+    QPushButton *m_shuffleBtn = nullptr;
+    QPushButton *m_prevBtn = nullptr;
+    QPushButton *m_playPauseBtn = nullptr;
+    QPushButton *m_nextBtn = nullptr;
+    QPushButton *m_repeatBtn = nullptr;
+    QLabel *m_elapsedLabel = nullptr;
+    QSlider *m_seekSlider = nullptr;
+    QLabel *m_durationLabel = nullptr;
+    QPushButton *m_barFavBtn = nullptr;
+    QPushButton *m_muteBtn = nullptr;
+    QSlider *m_volumeSlider = nullptr;
+};
+
+} // namespace music

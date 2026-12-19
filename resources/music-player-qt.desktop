@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Music Player Qt
+GenericName=Reproductor de Música
+Comment=Reproductor de música nativo en Qt6 con biblioteca, carátulas, MPRIS2 y letras
+Exec=music-player-qt %F
+Icon=music-player-qt
+Terminal=false
+Categories=AudioVideo;Audio;Player;Qt;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/mp4;audio/aac;audio/x-wav;audio/x-mpegurl;
+Keywords=music;player;audio;mp3;flac;opus;reproductor;musica;

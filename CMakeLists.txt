@@ -1,0 +1,136 @@
+cmake_minimum_required(VERSION 3.20)
+project(music-player-qt VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Multimedia Sql Concurrent)
+
+set(ENABLE_MPRIS OFF)
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 6.2 COMPONENTS DBus)
+    if(Qt6DBus_FOUND)
+        set(ENABLE_MPRIS ON)
+    endif()
+endif()
+
+find_package(taglib CONFIG QUIET)
+if(TARGET TagLib::tag)
+    set(TAGLIB_TARGET TagLib::tag)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib)
+    set(TAGLIB_TARGET PkgConfig::TAGLIB)
+endif()
+
+set(MUSIC_CORE_SOURCES
+    src/models/Track.h
+    src/models/Track.cpp
+    src/core/MetadataReader.h
+    src/core/MetadataReader.cpp
+    src/core/LyricsParser.h
+    src/core/LyricsParser.cpp
+    src/core/LibraryDatabase.h
+    src/core/LibraryDatabase.cpp
+    src/core/LibraryScanner.h
+    src/core/LibraryScanner.cpp
+    src/core/PlayerController.h
+    src/core/PlayerController.cpp
+)
+
+if(ENABLE_MPRIS)
+    list(APPEND MUSIC_CORE_SOURCES
+        src/core/MprisAdaptor.h
+        src/core/MprisAdaptor.cpp
+    )
+endif()
+
+# Core library (shared between GUI app and unit tests)
+add_library(music_core STATIC ${MUSIC_CORE_SOURCES})
+
+target_include_directories(music_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(music_core PUBLIC
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Multimedia
+    Qt6::Sql
+    Qt6::Concurrent
+    ${TAGLIB_TARGET}
+)
+
+if(ENABLE_MPRIS)
+    target_link_libraries(music_core PUBLIC Qt6::DBus)
+    target_compile_definitions(music_core PUBLIC HAVE_MPRIS=1)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(music_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Main GUI application
+add_executable(music-player-qt WIN32
+    src/main.cpp
+    src/ui/VisualizerWidget.h
+    src/ui/VisualizerWidget.cpp
+    src/ui/LyricsWidget.h
+    src/ui/LyricsWidget.cpp
+    src/ui/MainWindow.h
+    src/ui/MainWindow.cpp
+    resources/resources.qrc
+)
+
+target_link_libraries(music-player-qt PRIVATE
+    music_core
+    Qt6::Widgets
+    Qt6::Gui
+    Qt6::Multimedia
+)
+
+if(ENABLE_MPRIS)
+    target_link_libraries(music-player-qt PRIVATE Qt6::DBus)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(music-player-qt PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Install targets
+include(GNUInstallDirs)
+install(TARGETS music-player-qt
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+if(UNIX AND NOT APPLE)
+    install(FILES resources/music-player-qt.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+    )
+    install(FILES resources/app_icon.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+        RENAME music-player-qt.svg
+    )
+endif()
+
+# Unit tests
+option(BUILD_TESTING "Build unit tests" ON)
+if(BUILD_TESTING)
+    enable_testing()
+    find_package(Qt6 6.2 COMPONENTS Test)
+    if(Qt6Test_FOUND)
+        add_executable(music_tests
+            tests/test_music_core.h
+            tests/test_music_core.cpp
+        )
+        target_link_libraries(music_tests PRIVATE
+            music_core
+            Qt6::Test
+        )
+        add_test(NAME music_core_tests COMMAND music_tests)
+    endif()
+endif()

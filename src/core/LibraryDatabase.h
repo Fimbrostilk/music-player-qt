@@ -1,0 +1,77 @@
+#pragma once
+
+#include "models/Track.h"
+
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QSet>
+#include <QSqlDatabase>
+#include <QString>
+#include <QStringList>
+#include <optional>
+
+namespace music {
+
+class LibraryDatabase : public QObject {
+    Q_OBJECT
+
+public:
+    explicit LibraryDatabase(QObject *parent = nullptr);
+    ~LibraryDatabase() override;
+
+    bool open(const QString &dbFilePath = QString());
+    void close();
+    bool isOpen() const;
+
+    // Library folders
+    QStringList libraryFolders() const;
+    bool addLibraryFolder(const QString &folderPath);
+    bool removeLibraryFolder(const QString &folderPath);
+
+    // Track indexing & queries
+    QHash<QString, qint64> indexedTrackTimestamps() const;
+    bool upsertTracks(const QList<Track> &tracks);
+    qint64 upsertTrack(const Track &track);
+    int removeTracksNotInSet(const QStringList &folders, const QSet<QString> &existingPaths);
+
+    QList<Track> queryTracks(const QString &search = QString(),
+                             const QString &artist = QString(),
+                             const QString &album = QString(),
+                             bool favoritesOnly = false) const;
+    std::optional<Track> trackById(qint64 id) const;
+    std::optional<Track> trackByPath(const QString &filePath) const;
+
+    QList<ArtistSummary> artists(const QString &search = QString()) const;
+    QList<AlbumSummary> albums(const QString &artistFilter = QString(),
+                               const QString &search = QString()) const;
+
+    bool setFavorite(qint64 trackId, bool favorite);
+    bool incrementPlayCount(qint64 trackId);
+
+    // Playlists
+    QList<Playlist> playlists() const;
+    qint64 createPlaylist(const QString &name);
+    bool renamePlaylist(qint64 playlistId, const QString &newName);
+    bool deletePlaylist(qint64 playlistId);
+    bool addTracksToPlaylist(qint64 playlistId, const QList<qint64> &trackIds);
+    bool removeTrackFromPlaylist(qint64 playlistId, int position);
+    QList<Track> playlistTracks(qint64 playlistId, const QString &search = QString()) const;
+
+    // M3U / M3U8 support
+    static bool exportM3U(const QString &m3uFilePath, const QList<Track> &tracks);
+    QList<Track> importM3U(const QString &m3uFilePath, const QString &coverCacheDir = QString());
+
+signals:
+    void libraryChanged();
+    void playlistsChanged();
+
+private:
+    bool createTables();
+    static Track trackFromQuery(const class QSqlQuery &q);
+
+    QString m_connectionName;
+    QString m_dbPath;
+};
+
+} // namespace music
