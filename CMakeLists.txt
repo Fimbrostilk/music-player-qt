@@ -1,24 +1,30 @@
 cmake_minimum_required(VERSION 3.20)
-project(music-player-qt VERSION 1.0.0 LANGUAGES CXX)
+project(music-player-qt VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Multimedia Sql Concurrent)
+if(ANDROID)
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Qml Multimedia Sql Concurrent)
+else()
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Multimedia Sql Concurrent)
+endif()
 
 set(ENABLE_MPRIS OFF)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(Qt6 6.2 COMPONENTS DBus)
     if(Qt6DBus_FOUND)
         set(ENABLE_MPRIS ON)
     endif()
 endif()
 
+find_package(ZLIB QUIET)
 find_package(taglib CONFIG QUIET)
 if(TARGET TagLib::tag)
     set(TAGLIB_TARGET TagLib::tag)
@@ -50,7 +56,7 @@ if(ENABLE_MPRIS)
     )
 endif()
 
-# Core library (shared between GUI app and unit tests)
+# Core library (shared between Desktop GUI, Android QML GUI, and unit tests)
 add_library(music_core STATIC ${MUSIC_CORE_SOURCES})
 
 target_include_directories(music_core PUBLIC
@@ -75,62 +81,91 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(music_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Main GUI application
-add_executable(music-player-qt WIN32
-    src/main.cpp
-    src/ui/VisualizerWidget.h
-    src/ui/VisualizerWidget.cpp
-    src/ui/LyricsWidget.h
-    src/ui/LyricsWidget.cpp
-    src/ui/MainWindow.h
-    src/ui/MainWindow.cpp
-    resources/resources.qrc
-)
-
-target_link_libraries(music-player-qt PRIVATE
-    music_core
-    Qt6::Widgets
-    Qt6::Gui
-    Qt6::Multimedia
-)
-
-if(ENABLE_MPRIS)
-    target_link_libraries(music-player-qt PRIVATE Qt6::DBus)
-endif()
-
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(music-player-qt PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-# Install targets
-include(GNUInstallDirs)
-install(TARGETS music-player-qt
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-if(UNIX AND NOT APPLE)
-    install(FILES resources/music-player-qt.desktop
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+if(ANDROID)
+    qt_add_executable(music-player-qt
+        src/main.cpp
+        src/mobile/AndroidBridge.h
+        src/mobile/AndroidBridge.cpp
+        src/mobile/MobileBackend.h
+        src/mobile/MobileBackend.cpp
+        src/mobile/mobile_qml.qrc
+        resources/resources.qrc
     )
-    install(FILES resources/app_icon.svg
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
-        RENAME music-player-qt.svg
-    )
-endif()
 
-# Unit tests
-option(BUILD_TESTING "Build unit tests" ON)
-if(BUILD_TESTING)
-    enable_testing()
-    find_package(Qt6 6.2 COMPONENTS Test)
-    if(Qt6Test_FOUND)
-        add_executable(music_tests
-            tests/test_music_core.h
-            tests/test_music_core.cpp
+    target_link_libraries(music-player-qt PRIVATE
+        music_core
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::Qml
+        Qt6::Multimedia
+    )
+
+    set_target_properties(music-player-qt PROPERTIES
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        QT_ANDROID_MIN_SDK_VERSION 24
+        QT_ANDROID_TARGET_SDK_VERSION 31
+        QT_ANDROID_VERSION_CODE 2
+        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+        QT_QML_ROOT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/mobile/qml"
+    )
+else()
+    # Desktop GUI application (Linux & Windows)
+    add_executable(music-player-qt WIN32
+        src/main.cpp
+        src/ui/VisualizerWidget.h
+        src/ui/VisualizerWidget.cpp
+        src/ui/LyricsWidget.h
+        src/ui/LyricsWidget.cpp
+        src/ui/MainWindow.h
+        src/ui/MainWindow.cpp
+        resources/resources.qrc
+    )
+
+    target_link_libraries(music-player-qt PRIVATE
+        music_core
+        Qt6::Widgets
+        Qt6::Gui
+        Qt6::Multimedia
+    )
+
+    if(ENABLE_MPRIS)
+        target_link_libraries(music-player-qt PRIVATE Qt6::DBus)
+    endif()
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(music-player-qt PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    # Install targets
+    include(GNUInstallDirs)
+    install(TARGETS music-player-qt
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    if(UNIX AND NOT APPLE)
+        install(FILES resources/music-player-qt.desktop
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
         )
-        target_link_libraries(music_tests PRIVATE
-            music_core
-            Qt6::Test
+        install(FILES resources/app_icon.svg
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+            RENAME music-player-qt.svg
         )
-        add_test(NAME music_core_tests COMMAND music_tests)
+    endif()
+
+    # Unit tests
+    option(BUILD_TESTING "Build unit tests" ON)
+    if(BUILD_TESTING)
+        enable_testing()
+        find_package(Qt6 6.2 COMPONENTS Test)
+        if(Qt6Test_FOUND)
+            add_executable(music_tests
+                tests/test_music_core.h
+                tests/test_music_core.cpp
+            )
+            target_link_libraries(music_tests PRIVATE
+                music_core
+                Qt6::Test
+            )
+            add_test(NAME music_core_tests COMMAND music_tests)
+        endif()
     endif()
 endif()
