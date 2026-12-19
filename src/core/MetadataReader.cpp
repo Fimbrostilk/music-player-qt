@@ -144,8 +144,17 @@ Track MetadataReader::readTrack(const QString &filePath, const QString &coverCac
 
         if (auto *file = ref.file()) {
             const auto props = file->properties();
-            if (props.contains("ALBUMARTIST") && !props["ALBUMARTIST"].isEmpty()) {
-                track.albumArtist = tagStringToQString(props["ALBUMARTIST"].front());
+            static const QList<const char *> albumArtistKeys = {
+                "ALBUMARTIST", "ALBUM_ARTIST", "ALBUM ARTIST", "BAND"
+            };
+            for (const char *key : albumArtistKeys) {
+                if (props.contains(key) && !props[key].isEmpty()) {
+                    const QString val = tagStringToQString(props[key].front());
+                    if (!val.isEmpty()) {
+                        track.albumArtist = val;
+                        break;
+                    }
+                }
             }
             track.coverPath = extractAndCachePicture(file, cacheDir);
         }

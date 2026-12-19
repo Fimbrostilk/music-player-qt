@@ -133,6 +133,14 @@ void LyricsWidget::updatePosition(qint64 positionMs) {
     }
 }
 
+void LyricsWidget::setScrollBarsHidden(bool hidden) {
+    const auto policy = hidden ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded;
+    m_syncedList->setVerticalScrollBarPolicy(policy);
+    m_syncedList->setHorizontalScrollBarPolicy(policy);
+    m_plainView->setVerticalScrollBarPolicy(policy);
+    m_plainView->setHorizontalScrollBarPolicy(policy);
+}
+
 void LyricsWidget::clear() {
     m_data = {};
     m_activeIndex = -1;

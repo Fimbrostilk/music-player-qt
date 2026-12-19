@@ -7,6 +7,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QAudioFormat>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -14,7 +16,9 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
@@ -26,6 +30,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
@@ -60,6 +65,59 @@ QIcon themeIcon(const QString &name, QStyle::StandardPixmap fallback = QStyle::S
         icon = QApplication::style()->standardIcon(fallback);
     }
     return icon;
+}
+
+QPixmap tintPixmap(const QPixmap &src, const QColor &color) {
+    if (src.isNull()) return src;
+    QPixmap dst(src.size());
+    dst.setDevicePixelRatio(src.devicePixelRatio());
+    dst.fill(Qt::transparent);
+    QPainter p(&dst);
+    p.drawPixmap(0, 0, src);
+    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    p.fillRect(dst.rect(), color);
+    p.end();
+    return dst;
+}
+
+// Builds a dual-mode QIcon so monochrome/symbolic sidebar icons automatically contrast
+// against both normal backgrounds (QPalette::Text) and selected highlights (QPalette::HighlightedText).
+QIcon adaptiveSidebarIcon(const QString &themeName,
+                          const QPalette &pal,
+                          QStyle::StandardPixmap fallback = QStyle::SP_CustomBase) {
+    QIcon base = QIcon::fromTheme(themeName + QStringLiteral("-symbolic"));
+    if (base.isNull()) {
+        base = themeIcon(themeName, fallback);
+    }
+    if (base.isNull()) {
+        return base;
+    }
+
+    const QColor normalColor = pal.color(QPalette::Active, QPalette::Text);
+    const QColor selectedColor = pal.color(QPalette::Active, QPalette::HighlightedText);
+
+    QIcon adapted;
+    for (int sz : {16, 22, 32}) {
+        const QPixmap pm = base.pixmap(QSize(sz, sz));
+        if (pm.isNull()) continue;
+        adapted.addPixmap(tintPixmap(pm, normalColor), QIcon::Normal, QIcon::Off);
+        adapted.addPixmap(tintPixmap(pm, normalColor), QIcon::Active, QIcon::Off);
+        adapted.addPixmap(tintPixmap(pm, selectedColor), QIcon::Selected, QIcon::Off);
+        adapted.addPixmap(tintPixmap(pm, selectedColor), QIcon::Selected, QIcon::On);
+    }
+    return adapted.isNull() ? base : adapted;
+}
+
+QString formatSampleRateKHz(int hz) {
+    if (hz <= 0) return QStringLiteral("-");
+    return QStringLiteral("%1 kHz").arg(QString::number(hz / 1000.0, 'f', (hz % 1000 == 0) ? 0 : 1));
+}
+
+QString formatChannelsLabel(int channels) {
+    if (channels <= 0) return QStringLiteral("-");
+    if (channels == 1) return QStringLiteral("1 canal (Mono)");
+    if (channels == 2) return QStringLiteral("2 canales (Estéreo)");
+    return QStringLiteral("%1 canales").arg(channels);
 }
 
 QPixmap loadCoverPixmap(const QString &path, const QSize &size) {
@@ -116,6 +174,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &PlayerController::queueChanged, this, &MainWindow::onQueueChanged);
     connect(m_player, &PlayerController::trackStartedPlaying, this, &MainWindow::onTrackStartedPlaying);
     connect(m_player, &PlayerController::audioSamplesReady, m_visualizer, &VisualizerWidget::pushAudioSamples);
+    connect(m_player, &PlayerController::audioDeviceChanged, this, [this](const QAudioDevice &) {
+        updateAudioDeviceInfo();
+    });
+    connect(m_player, &PlayerController::audioDevicesChanged, this, &MainWindow::updateAudioDeviceInfo);
     connect(m_player, &PlayerController::playbackError, this, [this](const QString &err) {
         statusBar()->showMessage(QStringLiteral("Error de reproducción: %1").arg(err), 5000);
     });
@@ -144,9 +206,11 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     loadSettings();
+    refreshSidebarIcons();
     refreshPlaylistsSidebar();
     refreshCurrentView();
     updateCoverLabels(QString());
+    updateAudioDeviceInfo();
 
     // On very first run, auto-register user's Music directory if it exists
     QSettings s;
@@ -174,6 +238,13 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         m_trayIcon->hide();
     }
     event->accept();
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
+        refreshSidebarIcons();
+    }
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
@@ -269,6 +340,14 @@ void MainWindow::setupMenus() {
         m_player->setShuffle(!m_player->isShuffle());
     });
     playMenu->addAction(QStringLiteral("Cambiar modo repetición"), m_player, &PlayerController::cycleRepeatMode);
+    playMenu->addSeparator();
+    playMenu->addAction(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
+                        QStringLiteral("Tarjeta de audio..."), this, &MainWindow::showAudioDeviceDialog);
+
+    auto *viewMenu = menuBar()->addMenu(QStringLiteral("&Ver"));
+    m_hideScrollBarsAction = viewMenu->addAction(QStringLiteral("Ocultar barras de desplazamiento"));
+    m_hideScrollBarsAction->setCheckable(true);
+    connect(m_hideScrollBarsAction, &QAction::toggled, this, &MainWindow::setScrollBarsHidden);
 
     auto *helpMenu = menuBar()->addMenu(QStringLiteral("A&yuda"));
     helpMenu->addAction(themeIcon(QStringLiteral("help-about"), QStyle::SP_MessageBoxInformation),
@@ -331,6 +410,14 @@ void MainWindow::setupUi() {
     rootLayout->addWidget(createBottomPlayerBar());
 
     setCentralWidget(central);
+
+    m_audioDeviceBtn = new QPushButton(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
+                                       QStringLiteral("Audio: ..."), this);
+    m_audioDeviceBtn->setFlat(true);
+    m_audioDeviceBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_audioDeviceBtn, &QPushButton::clicked, this, &MainWindow::showAudioDeviceDialog);
+    statusBar()->addPermanentWidget(m_audioDeviceBtn);
+
 #ifdef HAVE_MPRIS
     statusBar()->showMessage(
         m_mpris->isRegistered()
@@ -363,8 +450,9 @@ QWidget *MainWindow::createLeftSidebar() {
     m_navList->setFrameShape(QFrame::StyledPanel);
 
     auto addNav = [this](const QString &label, const QString &iconName, ViewMode mode) {
-        auto *item = new QListWidgetItem(themeIcon(iconName), label, m_navList);
+        auto *item = new QListWidgetItem(adaptiveSidebarIcon(iconName, palette()), label, m_navList);
         item->setData(Qt::UserRole, static_cast<int>(mode));
+        item->setData(Qt::UserRole + 2, iconName);
     };
     addNav(QStringLiteral("Todas las canciones"), QStringLiteral("folder-music"), ViewMode::AllTracks);
     addNav(QStringLiteral("Artistas"), QStringLiteral("view-media-artist"), ViewMode::Artists);
@@ -536,6 +624,15 @@ QWidget *MainWindow::createRightPanel() {
     m_npTechLabel = new QLabel(npPage);
     m_npTechLabel->setAlignment(Qt::AlignCenter);
 
+    m_npAudioOutLabel = new QLabel(npPage);
+    m_npAudioOutLabel->setAlignment(Qt::AlignCenter);
+    m_npAudioOutLabel->setWordWrap(true);
+    {
+        QFont f = m_npAudioOutLabel->font();
+        f.setPointSize(std::max(8, f.pointSize() - 1));
+        m_npAudioOutLabel->setFont(f);
+    }
+
     m_npFavBtn = new QPushButton(QStringLiteral("♡ Añadir a favoritos"), npPage);
     m_npFavBtn->setEnabled(false);
     connect(m_npFavBtn, &QPushButton::clicked, this, &MainWindow::toggleCurrentTrackFavorite);
@@ -546,6 +643,7 @@ QWidget *MainWindow::createRightPanel() {
     npLayout->addWidget(m_npArtistLabel);
     npLayout->addWidget(m_npAlbumLabel);
     npLayout->addWidget(m_npTechLabel);
+    npLayout->addWidget(m_npAudioOutLabel);
     npLayout->addWidget(m_npFavBtn, 0, Qt::AlignHCenter);
     npLayout->addStretch();
     npLayout->addWidget(m_visualizer);
@@ -796,9 +894,11 @@ void MainWindow::onGroupFilterSelectionChanged() {
 void MainWindow::refreshPlaylistsSidebar() {
     const qint64 prevId = m_activePlaylistId;
     m_playlistList->clear();
+    const QIcon plIcon = adaptiveSidebarIcon(
+        QStringLiteral("view-media-playlist"), palette(), QStyle::SP_FileDialogListView);
     for (const auto &pl : m_db->playlists()) {
         auto *item = new QListWidgetItem(
-            themeIcon(QStringLiteral("view-media-playlist"), QStyle::SP_FileDialogListView),
+            plIcon,
             QStringLiteral("%1 (%2)").arg(pl.name).arg(pl.trackCount),
             m_playlistList);
         item->setData(Qt::UserRole, pl.id);
@@ -806,6 +906,26 @@ void MainWindow::refreshPlaylistsSidebar() {
         if (m_viewMode == ViewMode::Playlist && pl.id == prevId) {
             item->setSelected(true);
             m_playlistList->setCurrentItem(item);
+        }
+    }
+}
+
+void MainWindow::refreshSidebarIcons() {
+    if (m_navList) {
+        const QPalette pal = m_navList->palette();
+        for (int i = 0; i < m_navList->count(); ++i) {
+            auto *item = m_navList->item(i);
+            const QString iconName = item->data(Qt::UserRole + 2).toString();
+            if (!iconName.isEmpty()) {
+                item->setIcon(adaptiveSidebarIcon(iconName, pal));
+            }
+        }
+    }
+    if (m_playlistList) {
+        const QIcon plIcon = adaptiveSidebarIcon(
+            QStringLiteral("view-media-playlist"), m_playlistList->palette(), QStyle::SP_FileDialogListView);
+        for (int i = 0; i < m_playlistList->count(); ++i) {
+            m_playlistList->item(i)->setIcon(plIcon);
         }
     }
 }
@@ -1509,6 +1629,191 @@ void MainWindow::loadCustomLrcFile() {
                               cur.has_value() ? cur->displayTitle() : QFileInfo(file).completeBaseName());
 }
 
+void MainWindow::setScrollBarsHidden(bool hidden) {
+    m_hideScrollBars = hidden;
+    const auto policy = hidden ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded;
+
+    auto applyTo = [policy](QAbstractScrollArea *area) {
+        if (!area) return;
+        area->setVerticalScrollBarPolicy(policy);
+        area->setHorizontalScrollBarPolicy(policy);
+    };
+
+    applyTo(m_navList);
+    applyTo(m_playlistList);
+    applyTo(m_groupList);
+    applyTo(m_tracksTable);
+    applyTo(m_queueList);
+    if (m_lyricsWidget) {
+        m_lyricsWidget->setScrollBarsHidden(hidden);
+    }
+
+    if (m_hideScrollBarsAction && m_hideScrollBarsAction->isChecked() != hidden) {
+        m_hideScrollBarsAction->blockSignals(true);
+        m_hideScrollBarsAction->setChecked(hidden);
+        m_hideScrollBarsAction->blockSignals(false);
+    }
+}
+
+void MainWindow::updateAudioDeviceInfo() {
+    const QAudioDevice dev = m_player->audioDevice();
+    if (dev.isNull()) {
+        if (m_audioDeviceBtn) {
+            m_audioDeviceBtn->setText(QStringLiteral("Sin dispositivo de audio"));
+            m_audioDeviceBtn->setToolTip(QString());
+        }
+        if (m_npAudioOutLabel) {
+            m_npAudioOutLabel->setText(QStringLiteral("Salida: Sin dispositivo"));
+        }
+        return;
+    }
+
+    const QAudioFormat pref = dev.preferredFormat();
+    const QString rateStr = formatSampleRateKHz(pref.sampleRate());
+    const QString fmtStr = PlayerController::sampleFormatName(pref.sampleFormat());
+    const QString desc = dev.description();
+
+    if (m_audioDeviceBtn) {
+        m_audioDeviceBtn->setText(QStringLiteral("%1 • %2 / %3").arg(desc, rateStr, fmtStr));
+
+        QStringList supportedFmts;
+        for (const auto f : dev.supportedSampleFormats()) {
+            supportedFmts << PlayerController::sampleFormatName(f);
+        }
+        const QString tip = QStringLiteral(
+            "<b>Tarjeta de audio activa</b><br>"
+            "Dispositivo: %1%2<br>"
+            "ID: <code>%3</code><br>"
+            "Formato preferido: %4 • %5 • %6<br>"
+            "Rango de frecuencias: %7 – %8<br>"
+            "Canales soportados: %9 – %10<br>"
+            "Formatos soportados: %11<br>"
+            "<i>Haz clic para ver detalles o cambiar de dispositivo</i>")
+                                .arg(desc.toHtmlEscaped(),
+                                     dev.isDefault() ? QStringLiteral(" (Predeterminado)") : QString(),
+                                     QString::fromUtf8(dev.id()).toHtmlEscaped(),
+                                     rateStr,
+                                     fmtStr,
+                                     formatChannelsLabel(pref.channelCount()),
+                                     formatSampleRateKHz(dev.minimumSampleRate()),
+                                     formatSampleRateKHz(dev.maximumSampleRate()))
+                                .arg(dev.minimumChannelCount())
+                                .arg(dev.maximumChannelCount())
+                                .arg(supportedFmts.join(QStringLiteral(", ")));
+        m_audioDeviceBtn->setToolTip(tip);
+    }
+
+    if (m_npAudioOutLabel) {
+        m_npAudioOutLabel->setText(QStringLiteral("Salida: %1 (%2, %3)").arg(desc, rateStr, fmtStr));
+    }
+}
+
+void MainWindow::showAudioDeviceDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("Tarjeta de audio y salida"));
+    dlg.setMinimumWidth(520);
+
+    auto *layout = new QVBoxLayout(&dlg);
+
+    auto *selectGroup = new QGroupBox(QStringLiteral("Dispositivo de salida"), &dlg);
+    auto *selectForm = new QFormLayout(selectGroup);
+    auto *devCombo = new QComboBox(selectGroup);
+
+    const auto devices = m_player->availableAudioDevices();
+    const QByteArray activeId = m_player->audioDevice().id();
+    int selectedIdx = 0;
+    for (int i = 0; i < devices.size(); ++i) {
+        const auto &d = devices[i];
+        const QString label = d.isDefault()
+                                  ? QStringLiteral("%1 (Predeterminado)").arg(d.description())
+                                  : d.description();
+        devCombo->addItem(label, d.id());
+        if (d.id() == activeId) {
+            selectedIdx = i;
+        }
+    }
+    devCombo->setCurrentIndex(selectedIdx);
+    selectForm->addRow(QStringLiteral("Tarjeta activa:"), devCombo);
+    layout->addWidget(selectGroup);
+
+    auto *infoGroup = new QGroupBox(QStringLiteral("Especificaciones del dispositivo"), &dlg);
+    auto *infoForm = new QFormLayout(infoGroup);
+    auto *nameLbl = new QLabel(infoGroup);
+    nameLbl->setWordWrap(true);
+    auto *idLbl = new QLabel(infoGroup);
+    idLbl->setWordWrap(true);
+    idLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *defaultLbl = new QLabel(infoGroup);
+    auto *prefFmtLbl = new QLabel(infoGroup);
+    auto *rateRangeLbl = new QLabel(infoGroup);
+    auto *chanRangeLbl = new QLabel(infoGroup);
+    auto *formatsLbl = new QLabel(infoGroup);
+    formatsLbl->setWordWrap(true);
+    auto *trackAudioLbl = new QLabel(infoGroup);
+
+    infoForm->addRow(QStringLiteral("Nombre:"), nameLbl);
+    infoForm->addRow(QStringLiteral("ID del sistema:"), idLbl);
+    infoForm->addRow(QStringLiteral("Rol:"), defaultLbl);
+    infoForm->addRow(QStringLiteral("Formato preferido:"), prefFmtLbl);
+    infoForm->addRow(QStringLiteral("Rango de muestreo:"), rateRangeLbl);
+    infoForm->addRow(QStringLiteral("Canales soportados:"), chanRangeLbl);
+    infoForm->addRow(QStringLiteral("Formatos PCM:"), formatsLbl);
+    infoForm->addRow(QStringLiteral("Pista actual:"), trackAudioLbl);
+    layout->addWidget(infoGroup);
+
+    auto populateInfo = [&](int idx) {
+        if (idx < 0 || idx >= devices.size()) return;
+        const auto &d = devices[idx];
+        const auto pf = d.preferredFormat();
+        nameLbl->setText(d.description());
+        idLbl->setText(QString::fromUtf8(d.id()));
+        defaultLbl->setText(d.isDefault() ? QStringLiteral("Dispositivo predeterminado del sistema")
+                                          : QStringLiteral("Dispositivo secundario"));
+        prefFmtLbl->setText(QStringLiteral("%1 • %2 • %3")
+                                .arg(formatSampleRateKHz(pf.sampleRate()),
+                                     PlayerController::sampleFormatName(pf.sampleFormat()),
+                                     formatChannelsLabel(pf.channelCount())));
+        rateRangeLbl->setText(QStringLiteral("%1 – %2")
+                                  .arg(formatSampleRateKHz(d.minimumSampleRate()),
+                                       formatSampleRateKHz(d.maximumSampleRate())));
+        chanRangeLbl->setText(QStringLiteral("%1 – %2 canales")
+                                  .arg(d.minimumChannelCount())
+                                  .arg(d.maximumChannelCount()));
+        QStringList fmts;
+        for (const auto f : d.supportedSampleFormats()) {
+            fmts << PlayerController::sampleFormatName(f);
+        }
+        formatsLbl->setText(fmts.join(QStringLiteral(", ")));
+
+        if (const auto cur = m_player->currentTrack()) {
+            QString tInfo = cur->formatBadge();
+            if (cur->sampleRate > 0) {
+                tInfo += QStringLiteral(" • %1").arg(formatSampleRateKHz(cur->sampleRate));
+            }
+            trackAudioLbl->setText(tInfo);
+        } else {
+            trackAudioLbl->setText(QStringLiteral("Ninguna pista reproduciéndose"));
+        }
+    };
+
+    populateInfo(devCombo->currentIndex());
+
+    connect(devCombo, &QComboBox::currentIndexChanged, &dlg, [&](int idx) {
+        populateInfo(idx);
+        if (idx >= 0 && idx < devices.size()) {
+            m_player->setAudioDevice(devices[idx]);
+            QSettings().setValue(QStringLiteral("audio/deviceId"), devices[idx].id());
+            updateAudioDeviceInfo();
+        }
+    });
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    layout->addWidget(btns);
+
+    dlg.exec();
+}
+
 void MainWindow::showAboutDialog() {
     QMessageBox::about(
         this,
@@ -1528,6 +1833,7 @@ void MainWindow::saveSettings() {
     s.setValue(QStringLiteral("player/shuffle"), m_player->isShuffle());
     s.setValue(QStringLiteral("player/repeat"), static_cast<int>(m_player->repeatMode()));
     s.setValue(QStringLiteral("ui/visualizerMode"), static_cast<int>(m_visualizer->mode()));
+    s.setValue(QStringLiteral("ui/hideScrollBars"), m_hideScrollBars);
 }
 
 void MainWindow::loadSettings() {
@@ -1541,6 +1847,12 @@ void MainWindow::loadSettings() {
     m_player->setShuffle(s.value(QStringLiteral("player/shuffle"), false).toBool());
     m_player->setRepeatMode(static_cast<RepeatMode>(s.value(QStringLiteral("player/repeat"), 0).toInt()));
     m_visualizer->setMode(static_cast<VisualizerWidget::Mode>(s.value(QStringLiteral("ui/visualizerMode"), 0).toInt()));
+    setScrollBarsHidden(s.value(QStringLiteral("ui/hideScrollBars"), false).toBool());
+
+    const QByteArray savedDevId = s.value(QStringLiteral("audio/deviceId")).toByteArray();
+    if (!savedDevId.isEmpty()) {
+        m_player->setAudioDeviceById(savedDevId);
+    }
 }
 
 } // namespace music

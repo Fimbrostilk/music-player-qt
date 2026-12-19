@@ -103,6 +103,7 @@ bool LibraryDatabase::createTables() {
             )
         )sql"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_tracks_album_artist ON tracks(album_artist)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_tracks_fav ON tracks(favorite)"),
         QStringLiteral(R"sql(
@@ -128,6 +129,17 @@ bool LibraryDatabase::createTables() {
             return false;
         }
     }
+
+    // Schema migration v2: re-read ALBUM_ARTIST tags on previously scanned tracks
+    int userVersion = 0;
+    if (q.exec(QStringLiteral("PRAGMA user_version")) && q.next()) {
+        userVersion = q.value(0).toInt();
+    }
+    if (userVersion < 2) {
+        q.exec(QStringLiteral("UPDATE tracks SET last_modified = 0"));
+        q.exec(QStringLiteral("PRAGMA user_version = 2"));
+    }
+
     return true;
 }
 
@@ -318,24 +330,37 @@ QList<Track> LibraryDatabase::queryTracks(const QString &search,
         "last_modified, cover_path FROM tracks WHERE 1=1");
     QVariantList binds;
 
+    const QString effArtistExpr = QStringLiteral(
+        "CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist) "
+        "WHEN TRIM(artist) != '' THEN TRIM(artist) "
+        "ELSE 'Artista desconocido' END");
+    const QString effAlbumExpr = QStringLiteral(
+        "CASE WHEN TRIM(album) != '' THEN TRIM(album) ELSE 'Álbum desconocido' END");
+
     if (favoritesOnly) {
         sql += QStringLiteral(" AND favorite = 1");
     }
     if (!artist.isEmpty()) {
-        sql += QStringLiteral(" AND (CASE WHEN artist = '' THEN 'Artista desconocido' ELSE artist END) = ?");
-        binds << artist;
+        if (!album.isEmpty()) {
+            sql += QStringLiteral(" AND LOWER(%1) = LOWER(?)").arg(effArtistExpr);
+            binds << artist.trimmed();
+        } else {
+            sql += QStringLiteral(" AND (LOWER(%1) = LOWER(?) OR LOWER(TRIM(artist)) = LOWER(?))").arg(effArtistExpr);
+            binds << artist.trimmed() << artist.trimmed();
+        }
     }
     if (!album.isEmpty()) {
-        sql += QStringLiteral(" AND (CASE WHEN album = '' THEN 'Álbum desconocido' ELSE album END) = ?");
-        binds << album;
+        sql += QStringLiteral(" AND LOWER(%1) = LOWER(?)").arg(effAlbumExpr);
+        binds << album.trimmed();
     }
     if (!search.trimmed().isEmpty()) {
         const QString pat = QLatin1Char('%') + search.trimmed() + QLatin1Char('%');
-        sql += QStringLiteral(" AND (title LIKE ? OR artist LIKE ? OR album LIKE ? OR genre LIKE ?)");
-        binds << pat << pat << pat << pat;
+        sql += QStringLiteral(" AND (title LIKE ? OR artist LIKE ? OR album_artist LIKE ? OR album LIKE ? OR genre LIKE ?)");
+        binds << pat << pat << pat << pat << pat;
     }
 
-    sql += QStringLiteral(" ORDER BY LOWER(artist), LOWER(album), track_number, LOWER(title)");
+    sql += QStringLiteral(" ORDER BY LOWER(%1), LOWER(%2), track_number, LOWER(title)")
+               .arg(effArtistExpr, effAlbumExpr);
 
     QSqlQuery q(db);
     q.prepare(sql);
@@ -383,19 +408,24 @@ QList<ArtistSummary> LibraryDatabase::artists(const QString &search) const {
     QSqlDatabase db = QSqlDatabase::database(m_connectionName);
     QString sql = QStringLiteral(R"sql(
         SELECT
-            CASE WHEN artist = '' THEN 'Artista desconocido' ELSE artist END AS a_name,
+            MIN(CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist)
+                     WHEN TRIM(artist) != '' THEN TRIM(artist)
+                     ELSE 'Artista desconocido' END) AS a_name,
             COUNT(*) AS track_cnt,
-            COUNT(DISTINCT CASE WHEN album = '' THEN 'Álbum desconocido' ELSE album END) AS album_cnt
+            COUNT(DISTINCT LOWER(CASE WHEN TRIM(album) = '' THEN 'Álbum desconocido' ELSE TRIM(album) END)) AS album_cnt
         FROM tracks
     )sql");
 
     QVariantList binds;
     if (!search.trimmed().isEmpty()) {
-        sql += QStringLiteral(" WHERE artist LIKE ? OR album LIKE ? OR title LIKE ?");
+        sql += QStringLiteral(" WHERE artist LIKE ? OR album_artist LIKE ? OR album LIKE ? OR title LIKE ?");
         const QString pat = QLatin1Char('%') + search.trimmed() + QLatin1Char('%');
-        binds << pat << pat << pat;
+        binds << pat << pat << pat << pat;
     }
-    sql += QStringLiteral(" GROUP BY a_name ORDER BY LOWER(a_name)");
+    sql += QStringLiteral(
+        " GROUP BY LOWER(CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist) "
+        "WHEN TRIM(artist) != '' THEN TRIM(artist) ELSE 'Artista desconocido' END) "
+        "ORDER BY LOWER(a_name)");
 
     QSqlQuery q(db);
     q.prepare(sql);
@@ -417,8 +447,10 @@ QList<AlbumSummary> LibraryDatabase::albums(const QString &artistFilter, const Q
     QSqlDatabase db = QSqlDatabase::database(m_connectionName);
     QString sql = QStringLiteral(R"sql(
         SELECT
-            CASE WHEN album = '' THEN 'Álbum desconocido' ELSE album END AS alb_name,
-            CASE WHEN artist = '' THEN 'Artista desconocido' ELSE artist END AS art_name,
+            MIN(CASE WHEN TRIM(album) = '' THEN 'Álbum desconocido' ELSE TRIM(album) END) AS alb_name,
+            MIN(CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist)
+                     WHEN TRIM(artist) != '' THEN TRIM(artist)
+                     ELSE 'Artista desconocido' END) AS art_name,
             MAX(year),
             COUNT(*),
             MAX(cover_path)
@@ -428,15 +460,21 @@ QList<AlbumSummary> LibraryDatabase::albums(const QString &artistFilter, const Q
 
     QVariantList binds;
     if (!artistFilter.isEmpty()) {
-        sql += QStringLiteral(" AND (CASE WHEN artist = '' THEN 'Artista desconocido' ELSE artist END) = ?");
-        binds << artistFilter;
+        sql += QStringLiteral(
+            " AND LOWER(CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist) "
+            "WHEN TRIM(artist) != '' THEN TRIM(artist) ELSE 'Artista desconocido' END) = LOWER(?)");
+        binds << artistFilter.trimmed();
     }
     if (!search.trimmed().isEmpty()) {
         const QString pat = QLatin1Char('%') + search.trimmed() + QLatin1Char('%');
-        sql += QStringLiteral(" AND (album LIKE ? OR artist LIKE ? OR title LIKE ?)");
-        binds << pat << pat << pat;
+        sql += QStringLiteral(" AND (album LIKE ? OR artist LIKE ? OR album_artist LIKE ? OR title LIKE ?)");
+        binds << pat << pat << pat << pat;
     }
-    sql += QStringLiteral(" GROUP BY alb_name, art_name ORDER BY LOWER(alb_name)");
+    sql += QStringLiteral(
+        " GROUP BY LOWER(CASE WHEN TRIM(album) = '' THEN 'Álbum desconocido' ELSE TRIM(album) END), "
+        "LOWER(CASE WHEN TRIM(album_artist) != '' THEN TRIM(album_artist) "
+        "WHEN TRIM(artist) != '' THEN TRIM(artist) ELSE 'Artista desconocido' END) "
+        "ORDER BY LOWER(alb_name)");
 
     QSqlQuery q(db);
     q.prepare(sql);

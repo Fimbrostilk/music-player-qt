@@ -6,8 +6,11 @@
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 #include <QAudioBufferOutput>
 #endif
+#include <QAudioDevice>
+#include <QAudioFormat>
 #include <QAudioOutput>
 #include <QList>
+#include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QObject>
 #include <QVector>
@@ -50,6 +53,13 @@ public:
     bool canGoNext() const;
     bool canGoPrevious() const;
 
+    // Audio output device inspection & selection
+    QAudioDevice audioDevice() const;
+    QList<QAudioDevice> availableAudioDevices() const;
+    bool setAudioDevice(const QAudioDevice &device);
+    bool setAudioDeviceById(const QByteArray &deviceId);
+    static QString sampleFormatName(QAudioFormat::SampleFormat fmt);
+
 public slots:
     void play();
     void pause();
@@ -78,6 +88,8 @@ signals:
     void trackStartedPlaying(const music::Track &track);
     void playbackError(const QString &errorMessage);
     void audioSamplesReady(const QVector<float> &monoSamples, int sampleRate);
+    void audioDeviceChanged(const QAudioDevice &device);
+    void audioDevicesChanged();
 
 private slots:
     void onMediaStatusChanged(QMediaPlayer::MediaStatus status);
@@ -91,6 +103,7 @@ private:
 
     QMediaPlayer *m_player = nullptr;
     QAudioOutput *m_audioOutput = nullptr;
+    QMediaDevices *m_mediaDevices = nullptr;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     QAudioBufferOutput *m_bufferOutput = nullptr;
 #endif

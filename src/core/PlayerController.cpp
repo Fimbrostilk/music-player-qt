@@ -12,9 +12,30 @@ namespace music {
 PlayerController::PlayerController(QObject *parent)
     : QObject(parent)
     , m_player(new QMediaPlayer(this))
-    , m_audioOutput(new QAudioOutput(this)) {
+    , m_audioOutput(new QAudioOutput(this))
+    , m_mediaDevices(new QMediaDevices(this)) {
     m_audioOutput->setVolume(0.8f);
     m_player->setAudioOutput(m_audioOutput);
+
+    connect(m_audioOutput, &QAudioOutput::deviceChanged, this, [this]() {
+        emit audioDeviceChanged(m_audioOutput->device());
+    });
+    connect(m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this]() {
+        const auto outputs = QMediaDevices::audioOutputs();
+        const QByteArray curId = m_audioOutput->device().id();
+        bool stillPresent = false;
+        for (const auto &d : outputs) {
+            if (d.id() == curId) {
+                stillPresent = true;
+                break;
+            }
+        }
+        if (!stillPresent && !outputs.isEmpty()) {
+            m_audioOutput->setDevice(QMediaDevices::defaultAudioOutput());
+        }
+        emit audioDevicesChanged();
+        emit audioDeviceChanged(m_audioOutput->device());
+    });
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     // Configure audio buffer tap for real-time spectrum/waveform visualizer
@@ -257,6 +278,43 @@ bool PlayerController::canGoNext() const {
 
 bool PlayerController::canGoPrevious() const {
     return !m_queue.isEmpty() && (m_player->position() > 3000 || previousIndex() >= 0);
+}
+
+QAudioDevice PlayerController::audioDevice() const {
+    return m_audioOutput->device();
+}
+
+QList<QAudioDevice> PlayerController::availableAudioDevices() const {
+    return QMediaDevices::audioOutputs();
+}
+
+bool PlayerController::setAudioDevice(const QAudioDevice &device) {
+    if (device.isNull()) return false;
+    m_audioOutput->setDevice(device);
+    emit audioDeviceChanged(m_audioOutput->device());
+    return true;
+}
+
+bool PlayerController::setAudioDeviceById(const QByteArray &deviceId) {
+    if (deviceId.isEmpty()) {
+        return setAudioDevice(QMediaDevices::defaultAudioOutput());
+    }
+    for (const auto &dev : QMediaDevices::audioOutputs()) {
+        if (dev.id() == deviceId) {
+            return setAudioDevice(dev);
+        }
+    }
+    return false;
+}
+
+QString PlayerController::sampleFormatName(QAudioFormat::SampleFormat fmt) {
+    switch (fmt) {
+        case QAudioFormat::UInt8: return QStringLiteral("UInt 8-bit");
+        case QAudioFormat::Int16: return QStringLiteral("PCM 16-bit");
+        case QAudioFormat::Int32: return QStringLiteral("PCM 32-bit");
+        case QAudioFormat::Float: return QStringLiteral("Float 32-bit");
+        default: return QStringLiteral("Desconocido");
+    }
 }
 
 void PlayerController::play() {

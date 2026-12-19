@@ -21,6 +21,7 @@ public:
 
     void setLyrics(const LyricsData &data, const QString &trackTitle = QString());
     void updatePosition(qint64 positionMs);
+    void setScrollBarsHidden(bool hidden);
     void clear();
 
 signals:

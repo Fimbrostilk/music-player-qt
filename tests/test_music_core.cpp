@@ -98,6 +98,80 @@ void TestMusicCore::testLibraryDatabaseCrudAndQueries() {
     QCOMPARE(favs.first().title, QStringLiteral("Persiana Americana"));
 }
 
+void TestMusicCore::testAlbumGroupingWithCollaborations() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    LibraryDatabase db;
+    QVERIFY(db.open(tempDir.filePath(QStringLiteral("collab.db"))));
+
+    // Album with 5 different track artists sharing one albumArtist ("Adieu...")
+    QList<Track> tracks;
+    const QStringList featured = {
+        QStringLiteral("okogeeechann"), QStringLiteral("KOKOMI"),
+        QStringLiteral("泰"), QStringLiteral("力石好乃"), QStringLiteral("みそらみみ")
+    };
+    for (int i = 0; i < featured.size(); ++i) {
+        Track t;
+        t.filePath = QStringLiteral("/music/lyrical/adieu/%1.flac").arg(i + 1);
+        t.title = QStringLiteral("Track %1").arg(i + 1);
+        t.artist = featured[i];
+        t.albumArtist = QStringLiteral("Lyrical:code");
+        t.album = QStringLiteral("Adieu...");
+        t.trackNumber = i + 1;
+        tracks.append(t);
+    }
+
+    // Second album with differing casing on albumArtist ("Lyrical:Code")
+    Track rem;
+    rem.filePath = QStringLiteral("/music/lyrical/rem/1.flac");
+    rem.title = QStringLiteral("BLAU");
+    rem.artist = QStringLiteral("Lyrical:Code");
+    rem.albumArtist = QStringLiteral("Lyrical:Code");
+    rem.album = QStringLiteral("Reminiscence");
+    rem.trackNumber = 1;
+    tracks.append(rem);
+
+    // Coldplay album with Rihanna collaboration
+    Track cp1;
+    cp1.filePath = QStringLiteral("/music/coldplay/mylo/01.flac");
+    cp1.title = QStringLiteral("Paradise");
+    cp1.artist = QStringLiteral("Coldplay");
+    cp1.albumArtist = QStringLiteral("Coldplay");
+    cp1.album = QStringLiteral("Mylo Xyloto");
+    cp1.trackNumber = 3;
+    tracks.append(cp1);
+
+    Track cp2;
+    cp2.filePath = QStringLiteral("/music/coldplay/mylo/10.flac");
+    cp2.title = QStringLiteral("Princess Of China");
+    cp2.artist = QStringLiteral("Coldplay & Rihanna");
+    cp2.albumArtist = QStringLiteral("Coldplay");
+    cp2.album = QStringLiteral("Mylo Xyloto");
+    cp2.trackNumber = 10;
+    tracks.append(cp2);
+
+    QVERIFY(db.upsertTracks(tracks));
+
+    // Must be exactly 3 albums (Adieu..., Mylo Xyloto, Reminiscence), NOT 8!
+    const auto albs = db.albums();
+    QCOMPARE(albs.size(), 3);
+    QCOMPARE(albs[0].album, QStringLiteral("Adieu..."));
+    QCOMPARE(albs[0].trackCount, 5);
+    QCOMPARE(albs[1].album, QStringLiteral("Mylo Xyloto"));
+    QCOMPARE(albs[1].trackCount, 2);
+    QCOMPARE(albs[2].album, QStringLiteral("Reminiscence"));
+    QCOMPARE(albs[2].trackCount, 1);
+
+    // Must be 2 unified artists (Coldplay and Lyrical:code/Code)
+    const auto arts = db.artists();
+    QCOMPARE(arts.size(), 2);
+
+    // Clicking "Adieu..." or "Mylo Xyloto" must return ALL tracks including collaborations
+    QCOMPARE(db.queryTracks(QString(), QStringLiteral("Lyrical:code"), QStringLiteral("Adieu...")).size(), 5);
+    QCOMPARE(db.queryTracks(QString(), QStringLiteral("Coldplay"), QStringLiteral("Mylo Xyloto")).size(), 2);
+}
+
 void TestMusicCore::testPlaylistsAndM3U() {
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());

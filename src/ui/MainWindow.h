@@ -8,11 +8,15 @@
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
+#include <QAudioDevice>
 #include <QCloseEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEvent>
 #include <QMainWindow>
 #include <QSystemTrayIcon>
+
+class QAction;
 
 class QLabel;
 class QLineEdit;
@@ -41,6 +45,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void changeEvent(QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
 
@@ -93,9 +98,12 @@ private slots:
     void removeSelectedQueueItem();
     void saveQueueAsPlaylist();
 
-    // Now playing / lyrics actions
+    // Now playing / lyrics / view / audio device actions
     void toggleCurrentTrackFavorite();
     void loadCustomLrcFile();
+    void setScrollBarsHidden(bool hidden);
+    void updateAudioDeviceInfo();
+    void showAudioDeviceDialog();
     void showAboutDialog();
 
 private:
@@ -117,6 +125,7 @@ private:
 
     void populateTracksTable(const QList<Track> &tracks);
     void updateCoverLabels(const QString &coverPath);
+    void refreshSidebarIcons();
     QList<Track> selectedTableTracks() const;
     QList<int> selectedTableRows() const;
     void saveSettings();
@@ -138,6 +147,9 @@ private:
     QString m_selectedAlbum;
     QList<Track> m_visibleTracks;
     bool m_seeking = false;
+    bool m_hideScrollBars = false;
+    QAction *m_hideScrollBarsAction = nullptr;
+    QPushButton *m_audioDeviceBtn = nullptr;
 
     // Left sidebar
     QListWidget *m_navList = nullptr;
@@ -159,6 +171,7 @@ private:
     QLabel *m_npArtistLabel = nullptr;
     QLabel *m_npAlbumLabel = nullptr;
     QLabel *m_npTechLabel = nullptr;
+    QLabel *m_npAudioOutLabel = nullptr;
     QPushButton *m_npFavBtn = nullptr;
     VisualizerWidget *m_visualizer = nullptr;
     QListWidget *m_queueList = nullptr;
