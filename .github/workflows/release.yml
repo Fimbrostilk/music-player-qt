@@ -70,6 +70,9 @@ jobs:
 
           export APPIMAGE_EXTRACT_AND_RUN=1
           export QMAKE="$(command -v qmake6 || command -v qmake)"
+          QT_PLUGINS_DIR="$("$QMAKE" -query QT_INSTALL_PLUGINS)"
+          # Keep only SQLite driver so linuxdeploy does not pull proprietary/unused DB drivers (e.g. MimerSQL)
+          find "$QT_PLUGINS_DIR/sqldrivers" -type f -name 'libqsql*.so' ! -name 'libqsqlite.so' -delete
           export EXTRA_QT_PLUGINS="multimedia;sqldrivers;iconengines;imageformats"
           export NO_STRIP=1
 
