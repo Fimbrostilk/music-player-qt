@@ -76,12 +76,13 @@ private:
     class OutputSink;
     class PipeWireOutput;
     class AlsaDirectOutput;
+    class AlsaCardReservation;
 
     void workerLoop();
     void enqueueCommand(Command cmd);
     bool openTrackInternal(const QString &filePath, qint64 startMs = 0);
     bool openOutputForDecoder(FfmpegDecoder &decoder);
-    void closeOutput();
+    void closeOutput(bool releaseAlsaReservation = true);
     void tryPreloadNextTrack();
     bool performGaplessSwap();
     void updateDspParameters(const FfmpegDecoder *decoder);
@@ -118,6 +119,7 @@ private:
     bool m_nextPreloadAttempted = false;
 
     AudioDsp m_dsp;
+    std::unique_ptr<AlsaCardReservation> m_alsaReservation;
     std::unique_ptr<OutputSink> m_output;
     int m_activeSampleRate = 0;
     int m_activeChannels = 2;

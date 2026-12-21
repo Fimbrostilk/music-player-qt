@@ -2,6 +2,11 @@
 #include "audio/LinuxHardwareProbe.h"
 
 #include <QMetaObject>
+#include <QUuid>
+#ifdef HAVE_MPRIS
+#include <QDBusConnection>
+#include <QDBusMessage>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -359,6 +364,152 @@ private:
 };
 
 // ============================================================================
+// FreeDesktop Audio Device Reservation (org.freedesktop.ReserveDevice1.Audio<N>)
+// Coordinates exclusive ALSA access cleanly with WirePlumber / PipeWire / PulseAudio
+// so other desktop sounds (e.g. libcanberra button clicks, notifications, browsers)
+// cannot steal or block the DAC, and the DAC is always returned cleanly on release.
+// ============================================================================
+class LinuxAudioEngine::AlsaCardReservation {
+public:
+    AlsaCardReservation()
+        : m_dbusConnName(QStringLiteral("music_alsa_reserve_") +
+                         QUuid::createUuid().toString(QUuid::WithoutBraces)) {}
+
+    ~AlsaCardReservation() { release(); }
+
+    int cardIndex() const { return m_active ? m_cardIndex : -1; }
+    bool isActiveFor(int cardIndex) const { return m_active && m_cardIndex == cardIndex; }
+
+    void acquire(int cardIndex, const QString &matchingPipeWireSink) {
+        if (m_active && m_cardIndex == cardIndex) {
+            // Already holding exclusive reservation for this card — keep it uninterrupted!
+            if (m_pipewireSinkHint.isEmpty() && !matchingPipeWireSink.isEmpty()) {
+                m_pipewireSinkHint = matchingPipeWireSink;
+            }
+            return;
+        }
+
+        release();
+        m_cardIndex = cardIndex;
+        m_pipewireSinkHint = matchingPipeWireSink;
+        m_active = true;
+
+        bool reservedViaDbus = false;
+#ifdef HAVE_MPRIS
+        if (cardIndex >= 0) {
+            reservedViaDbus = acquireDbusReservation(cardIndex);
+        }
+#endif
+        if (!reservedViaDbus && !matchingPipeWireSink.isEmpty()) {
+            if (LinuxHardwareProbe::suspendPipeWireSink(matchingPipeWireSink, true)) {
+                m_suspendedPipeWireSink = matchingPipeWireSink;
+            }
+        }
+    }
+
+    // Called if snd_pcm_open still reports -EBUSY (e.g., another app raced mid-sound)
+    void nudgeRelease() {
+        if (!m_active) return;
+#ifdef HAVE_MPRIS
+        if (m_cardIndex >= 0 && !m_dbusReserved) {
+            acquireDbusReservation(m_cardIndex);
+        }
+#endif
+        if (m_suspendedPipeWireSink.isEmpty() && !m_pipewireSinkHint.isEmpty()) {
+            if (LinuxHardwareProbe::suspendPipeWireSink(m_pipewireSinkHint, true)) {
+                m_suspendedPipeWireSink = m_pipewireSinkHint;
+            }
+        }
+    }
+
+    void release() {
+#ifdef HAVE_MPRIS
+        if (m_dbusReserved) {
+            QDBusConnection bus(m_dbusConnName);
+            if (bus.isConnected() && !m_dbusServiceName.isEmpty()) {
+                QDBusMessage rel = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.freedesktop.DBus"),
+                    QStringLiteral("/org/freedesktop/DBus"),
+                    QStringLiteral("org.freedesktop.DBus"),
+                    QStringLiteral("ReleaseName"));
+                rel << m_dbusServiceName;
+                bus.call(rel, QDBus::Block, 500);
+            }
+            QDBusConnection::disconnectFromBus(m_dbusConnName);
+            m_dbusReserved = false;
+            m_dbusServiceName.clear();
+        }
+#endif
+        if (!m_suspendedPipeWireSink.isEmpty()) {
+            LinuxHardwareProbe::suspendPipeWireSink(m_suspendedPipeWireSink, false);
+            m_suspendedPipeWireSink.clear();
+        }
+        m_pipewireSinkHint.clear();
+        m_cardIndex = -1;
+        m_active = false;
+    }
+
+private:
+#ifdef HAVE_MPRIS
+    bool acquireDbusReservation(int cardIndex) {
+        constexpr int32_t kReservationPriority = 20; // Higher than WirePlumber's -20
+        constexpr uint32_t kDbusNameFlagDoNotQueue = 0x4u;
+        constexpr uint32_t kDbusReplyPrimaryOwner = 1u;
+        constexpr uint32_t kDbusReplyAlreadyOwner = 4u;
+
+        const QString service = QStringLiteral("org.freedesktop.ReserveDevice1.Audio%1").arg(cardIndex);
+        const QString objPath = QStringLiteral("/org/freedesktop/ReserveDevice1/Audio%1").arg(cardIndex);
+
+        QDBusConnection bus(m_dbusConnName);
+        if (!bus.isConnected()) {
+            bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, m_dbusConnName);
+        }
+        if (!bus.isConnected()) {
+            return false;
+        }
+
+        // Ask WirePlumber / current holder to release the ALSA card immediately
+        QDBusMessage reqRel = QDBusMessage::createMethodCall(
+            service, objPath, QStringLiteral("org.freedesktop.ReserveDevice1"), QStringLiteral("RequestRelease"));
+        reqRel << kReservationPriority;
+        bus.call(reqRel, QDBus::Block, 1500);
+
+        // Claim ownership of org.freedesktop.ReserveDevice1.Audio<cardIndex>
+        for (int attempt = 0; attempt < 15; ++attempt) {
+            QDBusMessage reqName = QDBusMessage::createMethodCall(
+                QStringLiteral("org.freedesktop.DBus"),
+                QStringLiteral("/org/freedesktop/DBus"),
+                QStringLiteral("org.freedesktop.DBus"),
+                QStringLiteral("RequestName"));
+            reqName << service << kDbusNameFlagDoNotQueue;
+
+            const QDBusMessage reply = bus.call(reqName, QDBus::Block, 500);
+            if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
+                const uint32_t code = reply.arguments().first().toUInt();
+                if (code == kDbusReplyPrimaryOwner || code == kDbusReplyAlreadyOwner) {
+                    m_dbusReserved = true;
+                    m_dbusServiceName = service;
+                    return true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+        }
+
+        QDBusConnection::disconnectFromBus(m_dbusConnName);
+        return false;
+    }
+#endif
+
+    QString m_dbusConnName;
+    QString m_dbusServiceName;
+    QString m_pipewireSinkHint;
+    QString m_suspendedPipeWireSink;
+    int m_cardIndex = -1;
+    bool m_dbusReserved = false;
+    bool m_active = false;
+};
+
+// ============================================================================
 // ALSA Direct Exclusive Output (hw:X,Y via libasound)
 // ============================================================================
 class LinuxAudioEngine::AlsaDirectOutput final : public LinuxAudioEngine::OutputSink {
@@ -367,7 +518,7 @@ public:
     ~AlsaDirectOutput() override { close(); }
 
     bool open(const QString &hwId,
-              const QString &matchingPipeWireSink,
+              AlsaCardReservation *reservation,
               int requestedRate,
               int requestedChannels,
               QString *errorOut) {
@@ -375,18 +526,15 @@ public:
 
         m_hwId = hwId.isEmpty() ? QStringLiteral("hw:0,0") : hwId;
 
-        if (!matchingPipeWireSink.isEmpty()) {
-            if (LinuxHardwareProbe::suspendPipeWireSink(matchingPipeWireSink, true)) {
-                m_suspendedPipeWireSink = matchingPipeWireSink;
-            }
-        }
-
         const QByteArray hwUtf8 = m_hwId.toUtf8();
         int err = -EBUSY;
-        for (int attempt = 0; attempt < 10; ++attempt) {
+        for (int attempt = 0; attempt < 35; ++attempt) {
             err = snd_pcm_open(&m_pcm, hwUtf8.constData(), SND_PCM_STREAM_PLAYBACK, 0);
             if (err >= 0) break;
             if (err != -EBUSY) break;
+            if (reservation && (attempt == 3 || attempt == 12)) {
+                reservation->nudgeRelease();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(40));
         }
 
@@ -577,10 +725,6 @@ public:
             snd_pcm_close(m_pcm);
             m_pcm = nullptr;
         }
-        if (!m_suspendedPipeWireSink.isEmpty()) {
-            LinuxHardwareProbe::suspendPipeWireSink(m_suspendedPipeWireSink, false);
-            m_suspendedPipeWireSink.clear();
-        }
     }
 
 private:
@@ -589,7 +733,6 @@ private:
     int m_sampleRate = 44100;
     int m_channels = 2;
     QString m_hwId;
-    QString m_suspendedPipeWireSink;
     std::vector<int32_t> m_s32Scratch;
     std::vector<uint8_t> m_packBuf;
 };
@@ -598,7 +741,8 @@ private:
 // LinuxAudioEngine implementation
 // ============================================================================
 LinuxAudioEngine::LinuxAudioEngine(QObject *parent)
-    : QObject(parent) {
+    : QObject(parent)
+    , m_alsaReservation(std::make_unique<AlsaCardReservation>()) {
     m_publicSettings = AudioEngineSettings::load();
     m_workerSettings = m_publicSettings;
     m_workerThread = std::thread(&LinuxAudioEngine::workerLoop, this);
@@ -752,10 +896,13 @@ void LinuxAudioEngine::updateDspParameters(const FfmpegDecoder *decoder) {
     }
 }
 
-void LinuxAudioEngine::closeOutput() {
+void LinuxAudioEngine::closeOutput(bool releaseAlsaReservation) {
     if (m_output) {
         m_output->close();
         m_output.reset();
+    }
+    if (releaseAlsaReservation && m_alsaReservation) {
+        m_alsaReservation->release();
     }
     m_activeSampleRate = 0;
     m_activeOutputFormatLabel.clear();
@@ -765,8 +912,6 @@ void LinuxAudioEngine::closeOutput() {
 }
 
 bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
-    closeOutput();
-
     const int srcRate = decoder.info().sampleRate > 0 ? decoder.info().sampleRate : 44100;
     const int srcChannels = std::clamp(decoder.info().channels > 0 ? decoder.info().channels : 2, 1, 2);
 
@@ -782,12 +927,13 @@ bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
         int devIdx = 0;
 
         const auto cards = LinuxHardwareProbe::enumerateAlsaCards();
+        QString resolvedLabel;
         for (const auto &c : cards) {
             if (!hwId.isEmpty() && c.hwId == hwId) {
                 matchingSink = c.pipewireSink;
                 cardIdx = c.cardIndex;
                 devIdx = c.deviceIndex;
-                m_activeOutputDeviceLabel = c.cardName + QStringLiteral(" (") + c.hwId + QLatin1Char(')');
+                resolvedLabel = c.cardName + QStringLiteral(" (") + c.hwId + QLatin1Char(')');
                 break;
             }
         }
@@ -796,20 +942,33 @@ bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
             matchingSink = cards.first().pipewireSink;
             cardIdx = cards.first().cardIndex;
             devIdx = cards.first().deviceIndex;
-            m_activeOutputDeviceLabel = cards.first().cardName + QStringLiteral(" (") + hwId + QLatin1Char(')');
+            resolvedLabel = cards.first().cardName + QStringLiteral(" (") + hwId + QLatin1Char(')');
         }
-        if (m_activeOutputDeviceLabel.isEmpty()) {
-            m_activeOutputDeviceLabel = hwId;
+        if (resolvedLabel.isEmpty()) {
+            resolvedLabel = hwId;
+        }
+
+        // Keep existing D-Bus / PipeWire reservation held when reopening the SAME ALSA card
+        // (e.g. track skip or sample-rate switch) so no other desktop sound can steal the DAC!
+        const bool keepReservation = m_alsaReservation && m_alsaReservation->isActiveFor(cardIdx);
+        closeOutput(!keepReservation);
+
+        if (m_alsaReservation) {
+            m_alsaReservation->acquire(cardIdx, matchingSink);
         }
 
         auto alsaOut = std::make_unique<AlsaDirectOutput>();
-        if (!alsaOut->open(hwId, matchingSink, srcRate, srcChannels, &err)) {
+        if (!alsaOut->open(hwId, m_alsaReservation.get(), srcRate, srcChannels, &err)) {
+            if (m_alsaReservation) {
+                m_alsaReservation->release();
+            }
             QMetaObject::invokeMethod(this, [this, err]() {
                 emit errorOccurred(err);
             }, Qt::QueuedConnection);
             return false;
         }
 
+        m_activeOutputDeviceLabel = resolvedLabel;
         m_activeSampleRate = alsaOut->negotiatedSampleRate();
         m_activeChannels = alsaOut->negotiatedChannels();
         m_activeOutputFormatLabel = alsaOut->formatLabel();
@@ -817,6 +976,8 @@ bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
         m_activeAlsaDeviceIndex = devIdx;
         m_output = std::move(alsaOut);
     } else {
+        closeOutput(true);
+
         // PipeWire Native
         auto pwOut = std::make_unique<PipeWireOutput>();
         if (!pwOut->open(srcRate, srcChannels, m_useBitExactInt32, m_workerSettings.pipewireTarget, &err)) {
@@ -1232,6 +1393,15 @@ void LinuxAudioEngine::workerLoop() {
 
             if (framesRead > 0) {
                 if (!m_output->writeS32(s32Buf.data(), framesRead, m_abortWait)) {
+                    if (!m_abortWait.load(std::memory_order_acquire)) {
+                        m_positionMs.store(m_decoder->currentPositionMs(), std::memory_order_release);
+                        closeOutput(true);
+                        setState(QMediaPlayer::PausedState);
+                        publishSignalPath(true);
+                        QMetaObject::invokeMethod(this, [this]() {
+                            emit errorOccurred(QStringLiteral("Se perdió la salida de audio del DAC. Presiona Play para reconectar."));
+                        }, Qt::QueuedConnection);
+                    }
                     continue;
                 }
 
@@ -1274,6 +1444,15 @@ void LinuxAudioEngine::workerLoop() {
                 m_dsp.processInterleavedFloat(floatBuf.data(), framesRead);
 
                 if (!m_output->writeFloat(floatBuf.data(), framesRead, m_abortWait)) {
+                    if (!m_abortWait.load(std::memory_order_acquire)) {
+                        m_positionMs.store(m_decoder->currentPositionMs(), std::memory_order_release);
+                        closeOutput(true);
+                        setState(QMediaPlayer::PausedState);
+                        publishSignalPath(true);
+                        QMetaObject::invokeMethod(this, [this]() {
+                            emit errorOccurred(QStringLiteral("Se perdió la salida de audio del DAC. Presiona Play para reconectar."));
+                        }, Qt::QueuedConnection);
+                    }
                     continue;
                 }
 

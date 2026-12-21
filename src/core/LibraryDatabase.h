@@ -9,6 +9,7 @@
 #include <QSqlDatabase>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <optional>
 
 namespace music {
@@ -28,6 +29,17 @@ public:
     QStringList libraryFolders() const;
     bool addLibraryFolder(const QString &folderPath);
     bool removeLibraryFolder(const QString &folderPath);
+
+    // Portable per-folder library database (.music-player-qt.db inside each library directory)
+    static QString portableDatabaseFileName();
+    static QString portableDatabasePath(const QString &folderPath);
+    bool isFolderAccessible(const QString &folderPath) const;
+    QStringList accessibleLibraryFolders() const;
+    QStringList offlineLibraryFolders() const;
+    int importPortableDatabase(const QString &folderPath, const QString &coverCacheDir = QString());
+    bool savePortableDatabase(const QString &folderPath, const QString &coverCacheDir = QString());
+    int syncFolderWithPortableDatabase(const QString &folderPath, const QString &coverCacheDir = QString());
+    void saveAllAccessiblePortableDatabases(const QString &coverCacheDir = QString());
 
     // Track indexing & queries
     QHash<QString, qint64> indexedTrackTimestamps() const;
@@ -69,6 +81,14 @@ signals:
 private:
     bool createTables();
     static Track trackFromQuery(const class QSqlQuery &q);
+    static QString normalizeFolderPath(const QString &folderPath);
+    static bool isPathUnderFolder(const QString &filePath, const QString &folderPath);
+    QString owningLibraryFolder(const QString &filePath) const;
+    int trackCountInFolder(const QString &folderPath) const;
+    qint64 folderPortableMtime(const QString &folderPath) const;
+    void setFolderPortableMtime(const QString &folderPath, qint64 mtimeSecs);
+    void updatePortableTrackFlag(const QString &filePath, const QString &column, const QVariant &value);
+    void syncPlaylistsToAccessiblePortableDatabases();
 
     QString m_connectionName;
     QString m_dbPath;

@@ -163,15 +163,24 @@ MobileBackend::MobileBackend(QObject *parent)
         m_db->upsertTracks(batch);
     });
     connect(m_scanner, &LibraryScanner::scanFinished,
-            this, [this](const QStringList &folders, const QSet<QString> &found, int updated) {
-        m_db->removeTracksNotInSet(folders, found);
+            this, [this](const QStringList &folders, const QSet<QString> &found, int updated, bool cancelled) {
         m_scanning = false;
         m_scanProgress = 1.0;
         m_scanStatus.clear();
         emit scanStateChanged();
+
+        if (!cancelled) {
+            const int removed = m_db->removeTracksNotInSet(folders, found);
+            for (const QString &folder : folders) {
+                if (updated > 0 || removed > 0 ||
+                    !QFileInfo::exists(LibraryDatabase::portableDatabasePath(folder))) {
+                    m_db->savePortableDatabase(folder);
+                }
+            }
+            emit toastMessage(QStringLiteral("Biblioteca lista (%1 pistas nuevas/actualizadas)").arg(updated));
+        }
         refreshTracks();
         refreshCollections();
-        emit toastMessage(QStringLiteral("Biblioteca lista (%1 pistas nuevas/actualizadas)").arg(updated));
     });
 
     // Player signals
@@ -608,7 +617,11 @@ void MobileBackend::checkPermissions() {
 void MobileBackend::addMusicFolder(const QString &path) {
     if (path.trimmed().isEmpty()) return;
     if (m_db->addLibraryFolder(path.trimmed())) {
+        const int imported = m_db->syncFolderWithPortableDatabase(path.trimmed());
         emit foldersChanged();
+        if (imported > 0) {
+            emit toastMessage(QStringLiteral("Cargadas %1 pistas desde BD portable").arg(imported));
+        }
         rescanLibrary();
     }
 }
@@ -631,7 +644,15 @@ void MobileBackend::rescanLibrary() {
         emit toastMessage(QStringLiteral("Añade una carpeta de música primero"));
         return;
     }
-    m_scanner->startScan(folders, m_db->indexedTrackTimestamps());
+    const QStringList accessible = m_db->accessibleLibraryFolders();
+    for (const QString &folder : accessible) {
+        m_db->syncFolderWithPortableDatabase(folder);
+    }
+    if (accessible.isEmpty()) {
+        emit toastMessage(QStringLiteral("Carpetas sin acceso temporalmente (datos conservados)"));
+        return;
+    }
+    m_scanner->startScan(accessible, m_db->indexedTrackTimestamps());
 }
 
 QVariantList MobileBackend::listSubfolders(const QString &dirPath) const {

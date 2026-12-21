@@ -7,12 +7,16 @@
 #include "audio/FfmpegDecoder.h"
 #endif
 #include "core/LibraryDatabase.h"
+#include "core/LibraryScanner.h"
 #include "core/LyricsParser.h"
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
 #include <QDataStream>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <cmath>
@@ -106,6 +110,208 @@ void TestMusicCore::testLibraryDatabaseCrudAndQueries() {
     const auto favs = db.queryTracks(QString(), QString(), QString(), true);
     QCOMPARE(favs.size(), 1);
     QCOMPARE(favs.first().title, QStringLiteral("Persiana Americana"));
+}
+
+void TestMusicCore::testPortableLibraryDatabaseAcrossComputers() {
+    // Simulate Computer A scanning a library mounted at mountA/music
+    QTemporaryDir pcA;
+    QTemporaryDir pcB;
+    QVERIFY(pcA.isValid() && pcB.isValid());
+
+    const QString libA = pcA.filePath(QStringLiteral("mountA/music"));
+    QVERIFY(QDir().mkpath(libA + QStringLiteral("/ArtistOne/AlbumOne")));
+    QVERIFY(QDir().mkpath(libA + QStringLiteral("/ArtistTwo/AlbumTwo")));
+
+    const QString track1A = libA + QStringLiteral("/ArtistOne/AlbumOne/01.flac");
+    const QString track2A = libA + QStringLiteral("/ArtistTwo/AlbumTwo/02.mp3");
+    const QString folderCoverA = libA + QStringLiteral("/ArtistOne/AlbumOne/cover.jpg");
+    const QString cacheDirA = pcA.filePath(QStringLiteral("cacheA/covers"));
+    QVERIFY(QDir().mkpath(cacheDirA));
+    const QString cachedCoverA = cacheDirA + QStringLiteral("/embedded_abc123.jpg");
+
+    auto writeFile = [](const QString &path, const QByteArray &data) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        f.write(data);
+        return true;
+    };
+    QVERIFY(writeFile(track1A, "fake-flac-data"));
+    QVERIFY(writeFile(track2A, "fake-mp3-data"));
+    QVERIFY(writeFile(folderCoverA, "fake-folder-cover-bytes"));
+    QVERIFY(writeFile(cachedCoverA, "fake-embedded-jpeg-bytes"));
+
+    const qint64 mtime1 = QFileInfo(track1A).lastModified().toSecsSinceEpoch();
+    const qint64 mtime2 = QFileInfo(track2A).lastModified().toSecsSinceEpoch();
+
+    LibraryDatabase dbA;
+    QVERIFY(dbA.open(pcA.filePath(QStringLiteral("localA.db"))));
+    QVERIFY(dbA.addLibraryFolder(libA));
+
+    Track t1;
+    t1.filePath = track1A;
+    t1.title = QStringLiteral("Track One");
+    t1.artist = QStringLiteral("Artist One");
+    t1.album = QStringLiteral("Album One");
+    t1.albumArtist = QStringLiteral("Artist One");
+    t1.year = 2024;
+    t1.trackNumber = 1;
+    t1.durationMs = 200000;
+    t1.bitrate = 1000;
+    t1.sampleRate = 96000;
+    t1.lastModified = mtime1;
+    t1.coverPath = folderCoverA;
+
+    Track t2;
+    t2.filePath = track2A;
+    t2.title = QStringLiteral("Track Two");
+    t2.artist = QStringLiteral("Artist Two");
+    t2.album = QStringLiteral("Album Two");
+    t2.albumArtist = QStringLiteral("Artist Two");
+    t2.year = 2025;
+    t2.trackNumber = 2;
+    t2.durationMs = 180000;
+    t2.bitrate = 320;
+    t2.sampleRate = 44100;
+    t2.lastModified = mtime2;
+    t2.coverPath = cachedCoverA;
+
+    QVERIFY(dbA.upsertTracks({t1, t2}));
+    const auto loaded1A = dbA.trackByPath(track1A);
+    const auto loaded2A = dbA.trackByPath(track2A);
+    QVERIFY(loaded1A.has_value() && loaded2A.has_value());
+
+    // Save portable DB inside libA, then modify favorite, play_count, and playlists
+    QVERIFY(dbA.savePortableDatabase(libA, cacheDirA));
+    const QString portableFileA = LibraryDatabase::portableDatabasePath(libA);
+    QVERIFY(QFileInfo::exists(portableFileA));
+
+    QVERIFY(dbA.setFavorite(loaded1A->id, true));
+    QVERIFY(dbA.incrementPlayCount(loaded2A->id));
+    QVERIFY(dbA.incrementPlayCount(loaded2A->id));
+
+    const qint64 plId = dbA.createPlaylist(QStringLiteral("Viaje"));
+    QVERIFY(plId > 0);
+    QVERIFY(dbA.addTracksToPlaylist(plId, {loaded1A->id, loaded2A->id}));
+
+    // Now simulate moving the exact library directory to Computer B at a DIFFERENT mount path!
+    const QString libB = pcB.filePath(QStringLiteral("different_drive/MyMusic"));
+    QVERIFY(QDir().mkpath(libB + QStringLiteral("/ArtistOne/AlbumOne")));
+    QVERIFY(QDir().mkpath(libB + QStringLiteral("/ArtistTwo/AlbumTwo")));
+    const QString track1B = libB + QStringLiteral("/ArtistOne/AlbumOne/01.flac");
+    const QString track2B = libB + QStringLiteral("/ArtistTwo/AlbumTwo/02.mp3");
+    const QString folderCoverB = libB + QStringLiteral("/ArtistOne/AlbumOne/cover.jpg");
+    QVERIFY(QFile::copy(track1A, track1B));
+    QVERIFY(QFile::copy(track2A, track2B));
+    QVERIFY(QFile::copy(folderCoverA, folderCoverB));
+    QVERIFY(QFile::copy(portableFileA, LibraryDatabase::portableDatabasePath(libB)));
+
+    // Computer B has a brand new local DB and empty cover cache
+    const QString cacheDirB = pcB.filePath(QStringLiteral("cacheB/covers"));
+    LibraryDatabase dbB;
+    QVERIFY(dbB.open(pcB.filePath(QStringLiteral("localB.db"))));
+    QVERIFY(dbB.addLibraryFolder(libB));
+
+    const int imported = dbB.syncFolderWithPortableDatabase(libB, cacheDirB);
+    QCOMPARE(imported, 2);
+
+    // Verify metadata, resolved paths, folder cover, extracted embedded cover, favorites, play count & playlist!
+    const auto loaded1B = dbB.trackByPath(track1B);
+    const auto loaded2B = dbB.trackByPath(track2B);
+    QVERIFY(loaded1B.has_value());
+    QVERIFY(loaded2B.has_value());
+
+    QCOMPARE(loaded1B->title, QStringLiteral("Track One"));
+    QCOMPARE(loaded1B->sampleRate, 96000);
+    QVERIFY(loaded1B->favorite);
+    QCOMPARE(loaded1B->coverPath, QDir::cleanPath(folderCoverB));
+
+    QCOMPARE(loaded2B->title, QStringLiteral("Track Two"));
+    QCOMPARE(loaded2B->playCount, 2);
+    QCOMPARE(loaded2B->coverPath, QDir::cleanPath(QDir(cacheDirB).filePath(QStringLiteral("embedded_abc123.jpg"))));
+    QVERIFY(QFileInfo::exists(loaded2B->coverPath));
+
+    const auto plsB = dbB.playlists();
+    QCOMPARE(plsB.size(), 1);
+    QCOMPARE(plsB.first().name, QStringLiteral("Viaje"));
+    const auto plTracksB = dbB.playlistTracks(plsB.first().id);
+    QCOMPARE(plTracksB.size(), 2);
+    QCOMPARE(plTracksB[0].filePath, QDir::cleanPath(track1B));
+    QCOMPARE(plTracksB[1].filePath, QDir::cleanPath(track2B));
+
+    // Running LibraryScanner on Computer B must skip unchanged files (0 rescanned!)
+    LibraryScanner scanner;
+    QSignalSpy finishedSpy(&scanner, &LibraryScanner::scanFinished);
+    scanner.startScan({libB}, dbB.indexedTrackTimestamps(), cacheDirB);
+    QVERIFY(finishedSpy.wait(5000));
+    QCOMPARE(finishedSpy.count(), 1);
+    const int updatedCount = finishedSpy.first().at(2).toInt();
+    const bool cancelled = finishedSpy.first().at(3).toBool();
+    QCOMPARE(updatedCount, 0);
+    QVERIFY(!cancelled);
+}
+
+void TestMusicCore::testOfflineLibraryFolderPreservesData() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString onlineDir = tempDir.filePath(QStringLiteral("local_music"));
+    const QString removableDir = tempDir.filePath(QStringLiteral("usb_drive/music"));
+    const QString emptyMountPoint = tempDir.filePath(QStringLiteral("mnt_unmounted"));
+    QVERIFY(QDir().mkpath(onlineDir));
+    QVERIFY(QDir().mkpath(removableDir));
+    QVERIFY(QDir().mkpath(emptyMountPoint));
+
+    const QString localTrack = onlineDir + QStringLiteral("/song.flac");
+    QFile f(localTrack);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("dummy");
+    f.close();
+
+    LibraryDatabase db;
+    QVERIFY(db.open(tempDir.filePath(QStringLiteral("offline_test.db"))));
+    QVERIFY(db.addLibraryFolder(onlineDir));
+    QVERIFY(db.addLibraryFolder(removableDir));
+    QVERIFY(db.addLibraryFolder(emptyMountPoint));
+
+    Track tLocal;
+    tLocal.filePath = localTrack;
+    tLocal.title = QStringLiteral("Local Song");
+    tLocal.lastModified = QFileInfo(localTrack).lastModified().toSecsSinceEpoch();
+
+    Track tUsb;
+    tUsb.filePath = removableDir + QStringLiteral("/Album/usb_song.flac");
+    tUsb.title = QStringLiteral("USB Song");
+    tUsb.lastModified = 1700000000;
+
+    Track tMnt;
+    tMnt.filePath = emptyMountPoint + QStringLiteral("/mnt_song.flac");
+    tMnt.title = QStringLiteral("Mountpoint Song");
+    tMnt.lastModified = 1700000000;
+
+    QVERIFY(db.upsertTracks({tLocal, tUsb, tMnt}));
+    const auto usbLoaded = db.trackByPath(tUsb.filePath);
+    QVERIFY(usbLoaded.has_value());
+    QVERIFY(db.setFavorite(usbLoaded->id, true));
+
+    // Simulate unplugging the USB drive (directory disappears) AND unmounted empty mountpoint
+    QVERIFY(QDir(removableDir).removeRecursively());
+
+    QVERIFY(db.isFolderAccessible(onlineDir));
+    QVERIFY(!db.isFolderAccessible(removableDir));
+    QVERIFY(!db.isFolderAccessible(emptyMountPoint));
+
+    const QStringList accessible = db.accessibleLibraryFolders();
+    const QStringList offline = db.offlineLibraryFolders();
+    QCOMPARE(accessible, QStringList{QDir::cleanPath(onlineDir)});
+    QCOMPARE(offline.size(), 2);
+
+    // Rescanning ONLY accessible folders must NEVER remove tracks from offline folders!
+    const int removed = db.removeTracksNotInSet(accessible, {QDir::cleanPath(localTrack)});
+    QCOMPARE(removed, 0);
+    QCOMPARE(db.queryTracks().size(), 3);
+    const auto usbStillThere = db.trackByPath(tUsb.filePath);
+    QVERIFY(usbStillThere.has_value());
+    QVERIFY(usbStillThere->favorite);
 }
 
 void TestMusicCore::testAlbumGroupingWithCollaborations() {

@@ -212,12 +212,20 @@ QList<AlsaCardInfo> LinuxHardwareProbe::enumerateAlsaCards() {
             info.supportedFormats = usbFormats;
             info.supportedRates = usbRates;
 
-            // Match PipeWire sink by card name or sanitized token
+            // Match PipeWire sink by exact ALSA card index first, then fall back to card name
             for (const auto &s : pwSinks) {
-                if (s.description.contains(cName, Qt::CaseInsensitive) ||
-                    cName.contains(s.description.section(QStringLiteral(" Analog"), 0, 0), Qt::CaseInsensitive)) {
+                if (s.alsaCardIndex == cardIdx) {
                     info.pipewireSink = s.name;
                     break;
+                }
+            }
+            if (info.pipewireSink.isEmpty()) {
+                for (const auto &s : pwSinks) {
+                    if (s.description.contains(cName, Qt::CaseInsensitive) ||
+                        cName.contains(s.description.section(QStringLiteral(" Analog"), 0, 0), Qt::CaseInsensitive)) {
+                        info.pipewireSink = s.name;
+                        break;
+                    }
                 }
             }
 
@@ -309,6 +317,14 @@ QList<PipeWireSinkInfo> LinuxHardwareProbe::enumeratePipeWireSinks() {
                 info.description = t.mid(12).trimmed();
             } else if (t.startsWith(QStringLiteral("Sample Specification:"))) {
                 info.sampleSpec = t.mid(21).trimmed();
+            } else if (t.startsWith(QStringLiteral("alsa.card = ")) ||
+                       t.startsWith(QStringLiteral("api.alsa.card = "))) {
+                const QString val = t.section(QLatin1Char('='), 1).trimmed().remove(QLatin1Char('"'));
+                bool ok = false;
+                const int idx = val.toInt(&ok);
+                if (ok && idx >= 0) {
+                    info.alsaCardIndex = idx;
+                }
             }
         }
         if (!info.name.isEmpty()) {

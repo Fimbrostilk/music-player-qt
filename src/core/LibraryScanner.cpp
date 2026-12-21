@@ -2,9 +2,11 @@
 
 #include "core/MetadataReader.h"
 
+#include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QtConcurrent/QtConcurrentRun>
+#include <cstdlib>
 
 namespace music {
 
@@ -31,14 +33,22 @@ void LibraryScanner::startScan(const QStringList &folders,
     const QString cacheDir = coverCacheDir.isEmpty() ? MetadataReader::defaultCoverCacheDir() : coverCacheDir;
 
     (void)QtConcurrent::run([this, folders, existingTimestamps, cacheDir]() {
+        QStringList scannedFolders;
         QStringList allFiles;
         QSet<QString> foundSet;
 
         for (const auto &folder : folders) {
             if (m_cancel.load()) break;
-            QDirIterator it(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+            const QString cleanFolder = QDir::cleanPath(QDir(folder).absolutePath());
+            const QFileInfo dirFi(cleanFolder);
+            if (!dirFi.exists() || !dirFi.isDir() || !dirFi.isReadable()) {
+                continue;
+            }
+            scannedFolders.append(cleanFolder);
+
+            QDirIterator it(cleanFolder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
             while (it.hasNext() && !m_cancel.load()) {
-                const QString path = QFileInfo(it.next()).absoluteFilePath();
+                const QString path = QDir::cleanPath(QFileInfo(it.next()).absoluteFilePath());
                 if (isSupportedAudioFile(path)) {
                     allFiles.append(path);
                     foundSet.insert(path);
@@ -55,11 +65,15 @@ void LibraryScanner::startScan(const QStringList &folders,
             const QString &path = allFiles[i];
             const qint64 mtime = QFileInfo(path).lastModified().toSecsSinceEpoch();
 
-            if (existingTimestamps.contains(path) && existingTimestamps.value(path) == mtime) {
-                if ((i % 25) == 0 || i + 1 == total) {
-                    emit scanProgress(i + 1, total, path);
+            // Allow up to 2s tolerance for FAT32/exFAT cross-platform mtime granularity
+            if (existingTimestamps.contains(path)) {
+                const qint64 prevMtime = existingTimestamps.value(path);
+                if (prevMtime > 0 && std::llabs(prevMtime - mtime) <= 2) {
+                    if ((i % 25) == 0 || i + 1 == total) {
+                        emit scanProgress(i + 1, total, path);
+                    }
+                    continue;
                 }
-                continue;
             }
 
             Track t = MetadataReader::readTrack(path, cacheDir);
@@ -80,8 +94,9 @@ void LibraryScanner::startScan(const QStringList &folders,
             emit tracksBatchReady(batch);
         }
 
+        const bool cancelled = m_cancel.load();
         m_scanning.store(false);
-        emit scanFinished(folders, foundSet, updatedCount);
+        emit scanFinished(scannedFolders, foundSet, updatedCount, cancelled);
     });
 }
 

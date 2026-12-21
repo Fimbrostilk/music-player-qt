@@ -5,6 +5,7 @@
 #endif
 
 #include <QAudioFormat>
+#include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QUrl>
@@ -752,6 +753,14 @@ void PlayerController::loadCurrentIndex(bool autoPlay) {
         return;
     }
     const Track &track = m_queue[m_currentIndex];
+
+    if (autoPlay && !QFileInfo::exists(track.filePath)) {
+        stop();
+        emit currentTrackChanged(track, m_currentIndex);
+        emit playbackError(
+            QStringLiteral("Archivo no accesible (¿carpeta de biblioteca desconectada?): %1").arg(track.filePath));
+        return;
+    }
 
 #ifdef HAVE_LINUX_AUDIO_ENGINE
     if (isUsingLinuxAudioEngine() && m_linuxEngine) {

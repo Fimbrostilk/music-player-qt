@@ -13,6 +13,8 @@ class QStackedWidget;
 
 namespace music {
 
+class MarqueeLabel;
+
 class LyricsWidget : public QWidget {
     Q_OBJECT
 
@@ -32,7 +34,7 @@ private:
     LyricsData m_data;
     int m_activeIndex = -1;
 
-    QLabel *m_headerLabel = nullptr;
+    MarqueeLabel *m_headerLabel = nullptr;
     QPushButton *m_loadBtn = nullptr;
     QStackedWidget *m_stack = nullptr;
     QListWidget *m_syncedList = nullptr;

@@ -9,6 +9,8 @@ private slots:
     void testLrcParserSyncedAndOffset();
     void testLrcParserPlainText();
     void testLibraryDatabaseCrudAndQueries();
+    void testPortableLibraryDatabaseAcrossComputers();
+    void testOfflineLibraryFolderPreservesData();
     void testAlbumGroupingWithCollaborations();
     void testPlaylistsAndM3U();
     void testPlayerQueueShuffleAndRepeat();

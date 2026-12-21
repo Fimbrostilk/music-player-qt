@@ -29,7 +29,10 @@ signals:
     void scanStarted();
     void scanProgress(int current, int total, const QString &currentFile);
     void tracksBatchReady(const QList<music::Track> &batch);
-    void scanFinished(const QStringList &scannedFolders, const QSet<QString> &allFoundPaths, int updatedCount);
+    void scanFinished(const QStringList &scannedFolders,
+                      const QSet<QString> &allFoundPaths,
+                      int updatedCount,
+                      bool cancelled = false);
 
 private:
     std::atomic<bool> m_scanning{false};

@@ -34,6 +34,7 @@ class QToolButton;
 namespace music {
 
 class LyricsWidget;
+class MarqueeLabel;
 class VisualizerWidget;
 
 class MainWindow : public QMainWindow {
@@ -81,7 +82,10 @@ private slots:
     void onScanStarted();
     void onScanProgress(int current, int total, const QString &currentFile);
     void onScanBatchReady(const QList<music::Track> &batch);
-    void onScanFinished(const QStringList &folders, const QSet<QString> &foundPaths, int updatedCount);
+    void onScanFinished(const QStringList &folders,
+                        const QSet<QString> &foundPaths,
+                        int updatedCount,
+                        bool cancelled);
 
     // Player slots
     void onCurrentTrackChanged(const std::optional<music::Track> &track, int queueIndex);
@@ -185,11 +189,11 @@ private:
     // Right panel
     QTabWidget *m_rightTabs = nullptr;
     QLabel *m_bigCoverLabel = nullptr;
-    QLabel *m_npTitleLabel = nullptr;
-    QLabel *m_npArtistLabel = nullptr;
-    QLabel *m_npAlbumLabel = nullptr;
+    MarqueeLabel *m_npTitleLabel = nullptr;
+    MarqueeLabel *m_npArtistLabel = nullptr;
+    MarqueeLabel *m_npAlbumLabel = nullptr;
     QLabel *m_npTechLabel = nullptr;
-    QLabel *m_npAudioOutLabel = nullptr;
+    QPushButton *m_npAudioOutBtn = nullptr;
     QPushButton *m_npFavBtn = nullptr;
     VisualizerWidget *m_visualizer = nullptr;
     QListWidget *m_queueList = nullptr;
@@ -197,8 +201,8 @@ private:
 
     // Bottom player bar
     QLabel *m_miniCoverLabel = nullptr;
-    QLabel *m_miniTitleLabel = nullptr;
-    QLabel *m_miniArtistLabel = nullptr;
+    MarqueeLabel *m_miniTitleLabel = nullptr;
+    MarqueeLabel *m_miniArtistLabel = nullptr;
     QPushButton *m_shuffleBtn = nullptr;
     QPushButton *m_prevBtn = nullptr;
     QPushButton *m_playPauseBtn = nullptr;

@@ -84,6 +84,7 @@ struct AlsaCardInfo {
 
 struct PipeWireSinkInfo {
     int nodeId = -1;
+    int alsaCardIndex = -1;
     QString name;        // node.name (used as PW_KEY_TARGET_OBJECT)
     QString description; // human-readable description
     QString sampleSpec;  // e.g. "s32le 2ch 48000Hz"

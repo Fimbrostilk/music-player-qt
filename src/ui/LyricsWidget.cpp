@@ -1,6 +1,7 @@
 #include "ui/LyricsWidget.h"
 
 #include "core/LyricsParser.h"
+#include "ui/MarqueeLabel.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,7 +21,7 @@ LyricsWidget::LyricsWidget(QWidget *parent)
     layout->setSpacing(6);
 
     auto *topRow = new QHBoxLayout();
-    m_headerLabel = new QLabel(QStringLiteral("Letras"), this);
+    m_headerLabel = new MarqueeLabel(QStringLiteral("Letras"), this);
     {
         QFont f = m_headerLabel->font();
         f.setBold(true);
