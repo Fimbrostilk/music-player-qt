@@ -33,6 +33,7 @@ class QToolButton;
 
 namespace music {
 
+class FolderBrowserWidget;
 class LyricsWidget;
 class MarqueeLabel;
 class VisualizerWidget;
@@ -58,7 +59,10 @@ private slots:
     void onPlaylistSelectionChanged();
     void onGroupFilterSelectionChanged();
     void onAlbumsTableSelectionChanged();
+    void showGroupListContextMenu(const QPoint &pos);
+    void showAlbumsTableContextMenu(const QPoint &pos);
     void setAlbumViewMode(int mode);
+    void setFolderViewMode(int mode);
     void refreshCurrentView();
     void refreshPlaylistsSidebar();
 
@@ -77,6 +81,8 @@ private slots:
     void onTrackCellClicked(int row, int col);
     void showTrackContextMenu(const QPoint &pos);
     void playAllVisible(bool shuffled);
+    void editTracksMetadata(const QList<music::Track> &tracks);
+    void onFolderPathRenamed(const QString &oldPath, const QString &newPath);
 
     // Scanner slots
     void onScanStarted();
@@ -120,6 +126,7 @@ private:
         Artists,
         Albums,
         Favorites,
+        Folders,
         Playlist
     };
 
@@ -165,6 +172,7 @@ private:
     bool m_hideScrollBars = false;
     QAction *m_hideScrollBarsAction = nullptr;
     QActionGroup *m_albumViewActionGroup = nullptr;
+    QActionGroup *m_folderViewActionGroup = nullptr;
     QPushButton *m_audioDeviceBtn = nullptr;
 
     // Left sidebar
@@ -180,7 +188,9 @@ private:
     QToolButton *m_albumCompactBtn = nullptr;
     QToolButton *m_albumDetailsBtn = nullptr;
     QLineEdit *m_searchEdit = nullptr;
+    QStackedWidget *m_centerStack = nullptr;
     QSplitter *m_centerSplitter = nullptr;
+    FolderBrowserWidget *m_folderBrowser = nullptr;
     QStackedWidget *m_groupStack = nullptr;
     QListWidget *m_groupList = nullptr;
     QTableWidget *m_albumsTable = nullptr;

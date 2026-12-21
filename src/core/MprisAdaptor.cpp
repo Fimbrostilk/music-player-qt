@@ -7,6 +7,7 @@
 #include <QDBusMessage>
 #include <QFileInfo>
 #include <QUrl>
+#include <algorithm>
 
 namespace music {
 
@@ -56,6 +57,10 @@ MprisPlayerAdaptor::MprisPlayerAdaptor(PlayerController *controller, QObject *pa
     });
 
     connect(m_controller, &PlayerController::volumeChanged, this, [this]() {
+        notifyPropertiesChanged({{QStringLiteral("Volume"), volume()}});
+    });
+
+    connect(m_controller, &PlayerController::mutedChanged, this, [this]() {
         notifyPropertiesChanged({{QStringLiteral("Volume"), volume()}});
     });
 
@@ -131,6 +136,9 @@ QVariantMap MprisPlayerAdaptor::metadata() const {
     map.insert(QStringLiteral("mpris:length"), static_cast<qlonglong>(m_controller->durationMs() * 1000));
     map.insert(QStringLiteral("xesam:title"), track->displayTitle());
     map.insert(QStringLiteral("xesam:artist"), QStringList{track->displayArtist()});
+    if (!track->albumArtist.trimmed().isEmpty()) {
+        map.insert(QStringLiteral("xesam:albumArtist"), QStringList{track->albumArtist.trimmed()});
+    }
     map.insert(QStringLiteral("xesam:album"), track->displayAlbum());
     map.insert(QStringLiteral("xesam:url"), QUrl::fromLocalFile(track->filePath).toString());
     if (track->trackNumber > 0) {
@@ -143,11 +151,17 @@ QVariantMap MprisPlayerAdaptor::metadata() const {
 }
 
 double MprisPlayerAdaptor::volume() const {
+    if (m_controller->isMuted()) {
+        return 0.0;
+    }
     return static_cast<double>(m_controller->volume());
 }
 
 void MprisPlayerAdaptor::setVolume(double value) {
-    m_controller->setVolume(static_cast<float>(value));
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    m_controller->setVolume(static_cast<float>(clamped));
+    // Always publish updated Volume property so KDE Plasma Media Player OSD stays in sync
+    notifyPropertiesChanged({{QStringLiteral("Volume"), volume()}});
 }
 
 qlonglong MprisPlayerAdaptor::position() const {

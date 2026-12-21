@@ -4,8 +4,10 @@
 #include "audio/LinuxHardwareProbe.h"
 #include "core/LyricsParser.h"
 #include "core/MetadataReader.h"
+#include "ui/FolderBrowserWidget.h"
 #include "ui/LyricsWidget.h"
 #include "ui/MarqueeLabel.h"
+#include "ui/MetadataEditorDialog.h"
 #include "ui/VisualizerWidget.h"
 
 #include <QAction>
@@ -41,6 +43,8 @@
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
 #include <QSlider>
@@ -242,6 +246,18 @@ MainWindow::MainWindow(QWidget *parent)
         m_searchEdit->setFocus();
         m_searchEdit->selectAll();
     });
+    auto *volUpSc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Up")), this);
+    connect(volUpSc, &QShortcut::activated, this, [this]() {
+        m_player->setVolume(m_player->volume() + 0.05f);
+    });
+    auto *volDownSc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Down")), this);
+    connect(volDownSc, &QShortcut::activated, this, [this]() {
+        m_player->setVolume(m_player->volume() - 0.05f);
+    });
+    auto *muteSc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+M")), this);
+    connect(muteSc, &QShortcut::activated, this, [this]() {
+        m_player->setMuted(!m_player->isMuted());
+    });
 
     loadSettings();
     refreshSidebarIcons();
@@ -402,6 +418,24 @@ void MainWindow::setupMenus() {
     addAlbumViewAct(QStringLiteral("Detallada"), QStringLiteral("view-list-details"), AlbumViewMode::Details);
     m_albumViewActionGroup->actions().first()->setChecked(true);
 
+    auto *folderViewMenu = viewMenu->addMenu(QStringLiteral("Vista de carpetas"));
+    m_folderViewActionGroup = new QActionGroup(this);
+    m_folderViewActionGroup->setExclusive(true);
+
+    auto addFolderViewAct = [&](const QString &label, const QString &iconName, FolderBrowserWidget::ViewMode mode) {
+        auto *act = folderViewMenu->addAction(themeIcon(iconName), label);
+        act->setCheckable(true);
+        act->setData(static_cast<int>(mode));
+        m_folderViewActionGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, mode]() {
+            setFolderViewMode(static_cast<int>(mode));
+        });
+    };
+    addFolderViewAct(QStringLiteral("Iconos"), QStringLiteral("view-list-icons"), FolderBrowserWidget::ViewMode::Icons);
+    addFolderViewAct(QStringLiteral("Compacta"), QStringLiteral("view-list-text"), FolderBrowserWidget::ViewMode::Compact);
+    addFolderViewAct(QStringLiteral("Detallada"), QStringLiteral("view-list-details"), FolderBrowserWidget::ViewMode::Details);
+    m_folderViewActionGroup->actions().first()->setChecked(true);
+
     viewMenu->addSeparator();
     m_hideScrollBarsAction = viewMenu->addAction(QStringLiteral("Ocultar barras de desplazamiento"));
     m_hideScrollBarsAction->setCheckable(true);
@@ -431,6 +465,19 @@ void MainWindow::setupTrayIcon() {
                         QStringLiteral("Anterior"), m_player, &PlayerController::previous);
     trayMenu->addAction(themeIcon(QStringLiteral("media-skip-forward"), QStyle::SP_MediaSkipForward),
                         QStringLiteral("Siguiente"), m_player, &PlayerController::next);
+    trayMenu->addSeparator();
+    trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-high"), QStyle::SP_MediaVolume),
+                        QStringLiteral("Subir volumen (+5%)"), this, [this]() {
+        m_player->setVolume(m_player->volume() + 0.05f);
+    });
+    trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-low"), QStyle::SP_MediaVolume),
+                        QStringLiteral("Bajar volumen (-5%)"), this, [this]() {
+        m_player->setVolume(m_player->volume() - 0.05f);
+    });
+    trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-muted"), QStyle::SP_MediaVolumeMuted),
+                        QStringLiteral("Silenciar / Activar sonido"), this, [this]() {
+        m_player->setMuted(!m_player->isMuted());
+    });
     trayMenu->addSeparator();
     trayMenu->addAction(QStringLiteral("Salir"), this, &QWidget::close);
 
@@ -504,7 +551,7 @@ QWidget *MainWindow::createLeftSidebar() {
     layout->addWidget(libTitle);
 
     m_navList = new QListWidget(panel);
-    m_navList->setMaximumHeight(140);
+    m_navList->setMaximumHeight(176);
     m_navList->setFrameShape(QFrame::StyledPanel);
 
     auto addNav = [this](const QString &label, const QString &iconName, ViewMode mode) {
@@ -516,6 +563,7 @@ QWidget *MainWindow::createLeftSidebar() {
     addNav(QStringLiteral("Artistas"), QStringLiteral("view-media-artist"), ViewMode::Artists);
     addNav(QStringLiteral("Álbumes"), QStringLiteral("media-optical-audio"), ViewMode::Albums);
     addNav(QStringLiteral("Favoritos"), QStringLiteral("emblem-favorite"), ViewMode::Favorites);
+    addNav(QStringLiteral("Carpetas"), QStringLiteral("folder"), ViewMode::Folders);
     m_navList->setCurrentRow(0);
     connect(m_navList, &QListWidget::currentRowChanged, this, &MainWindow::onNavSelectionChanged);
     layout->addWidget(m_navList);
@@ -650,7 +698,9 @@ QWidget *MainWindow::createCenterPane() {
     m_groupList->setResizeMode(QListView::Adjust);
     m_groupList->setMovement(QListView::Static);
     m_groupList->setSpacing(6);
+    m_groupList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_groupList, &QListWidget::itemSelectionChanged, this, &MainWindow::onGroupFilterSelectionChanged);
+    connect(m_groupList, &QListWidget::customContextMenuRequested, this, &MainWindow::showGroupListContextMenu);
     connect(m_groupList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) {
         if (!m_visibleTracks.isEmpty()) {
             m_player->setQueueAndPlay(m_visibleTracks, 0);
@@ -668,6 +718,7 @@ QWidget *MainWindow::createCenterPane() {
     m_albumsTable->setAlternatingRowColors(true);
     m_albumsTable->setShowGrid(false);
     m_albumsTable->setIconSize(QSize(28, 28));
+    m_albumsTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_albumsTable->verticalHeader()->setVisible(false);
     m_albumsTable->verticalHeader()->setDefaultSectionSize(34);
     m_albumsTable->horizontalHeader()->setSectionResizeMode(kColAlbTitle, QHeaderView::Stretch);
@@ -676,6 +727,7 @@ QWidget *MainWindow::createCenterPane() {
     m_albumsTable->setColumnWidth(kColAlbTracks, 66);
     m_albumsTable->setColumnWidth(kColAlbDuration, 80);
     connect(m_albumsTable, &QTableWidget::itemSelectionChanged, this, &MainWindow::onAlbumsTableSelectionChanged);
+    connect(m_albumsTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::showAlbumsTableContextMenu);
     connect(m_albumsTable, &QTableWidget::cellDoubleClicked, this, [this](int, int) {
         if (!m_visibleTracks.isEmpty()) {
             m_player->setQueueAndPlay(m_visibleTracks, 0);
@@ -713,7 +765,43 @@ QWidget *MainWindow::createCenterPane() {
     m_centerSplitter->setStretchFactor(0, 1);
     m_centerSplitter->setStretchFactor(1, 2);
 
-    layout->addWidget(m_centerSplitter, 1);
+    m_folderBrowser = new FolderBrowserWidget(m_db, pane);
+    connect(m_folderBrowser, &FolderBrowserWidget::playTracksRequested,
+            this, [this](const QList<Track> &tracks, int startIndex) {
+        m_player->setQueueAndPlay(tracks, startIndex);
+    });
+    connect(m_folderBrowser, &FolderBrowserWidget::enqueueTracksRequested,
+            this, [this](const QList<Track> &tracks) {
+        m_player->enqueueTracks(tracks);
+        statusBar()->showMessage(QStringLiteral("Añadidas %1 pista(s) a la cola.").arg(tracks.size()), 3000);
+    });
+    connect(m_folderBrowser, &FolderBrowserWidget::enqueueNextRequested,
+            this, [this](const Track &track) {
+        m_player->enqueueNext(track);
+        statusBar()->showMessage(QStringLiteral("Se reproducirá a continuación: %1").arg(track.displayTitle()), 3000);
+    });
+    connect(m_folderBrowser, &FolderBrowserWidget::editMetadataRequested,
+            this, &MainWindow::editTracksMetadata);
+    connect(m_folderBrowser, &FolderBrowserWidget::pathRenamed,
+            this, &MainWindow::onFolderPathRenamed);
+    connect(m_folderBrowser, &FolderBrowserWidget::viewModeChanged,
+            this, [this](int mode) {
+        if (!m_folderViewActionGroup) return;
+        for (auto *act : m_folderViewActionGroup->actions()) {
+            if (act->data().toInt() == mode) {
+                act->setChecked(true);
+                break;
+            }
+        }
+    });
+    connect(m_folderBrowser, &FolderBrowserWidget::statusMessageRequested,
+            this, [this](const QString &msg) { statusBar()->showMessage(msg, 4500); });
+
+    m_centerStack = new QStackedWidget(pane);
+    m_centerStack->addWidget(m_centerSplitter);
+    m_centerStack->addWidget(m_folderBrowser);
+
+    layout->addWidget(m_centerStack, 1);
     return pane;
 }
 
@@ -1063,6 +1151,134 @@ void MainWindow::setAlbumViewMode(int mode) {
     }
 }
 
+void MainWindow::setFolderViewMode(int mode) {
+    const int clamped = std::clamp(mode, 0, 2);
+    if (m_folderViewActionGroup) {
+        for (auto *act : m_folderViewActionGroup->actions()) {
+            if (act->data().toInt() == clamped) {
+                act->setChecked(true);
+                break;
+            }
+        }
+    }
+    if (m_folderBrowser) {
+        m_folderBrowser->setViewMode(static_cast<FolderBrowserWidget::ViewMode>(clamped));
+    }
+}
+
+void MainWindow::showGroupListContextMenu(const QPoint &pos) {
+    auto *item = m_groupList->itemAt(pos);
+    if (!item) return;
+
+    if (m_viewMode == ViewMode::Albums) {
+        const QString album = item->data(Qt::UserRole).toString();
+        const QString artist = item->data(Qt::UserRole + 1).toString();
+        const QList<Track> albumTracks = m_db->queryTracks(QString(), artist, album, false);
+        if (albumTracks.isEmpty()) return;
+
+        QMenu menu(this);
+        menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
+                       QStringLiteral("Reproducir álbum"), this, [this, albumTracks]() {
+            m_player->setQueueAndPlay(albumTracks, 0);
+        });
+        menu.addAction(QStringLiteral("Añadir álbum a la cola"), this, [this, albumTracks]() {
+            m_player->enqueueTracks(albumTracks);
+        });
+        menu.addSeparator();
+        menu.addAction(themeIcon(QStringLiteral("document-edit")),
+                       QStringLiteral("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
+                       this, [this, albumTracks]() {
+            editTracksMetadata(albumTracks);
+        });
+        const QString albumDir = QFileInfo(albumTracks.first().filePath).absolutePath();
+        menu.addAction(themeIcon(QStringLiteral("folder"), QStyle::SP_DirIcon),
+                       QStringLiteral("Ver en Carpetas"), this, [this, albumDir]() {
+            for (int i = 0; i < m_navList->count(); ++i) {
+                if (static_cast<ViewMode>(m_navList->item(i)->data(Qt::UserRole).toInt()) == ViewMode::Folders) {
+                    m_navList->setCurrentRow(i);
+                    break;
+                }
+            }
+            if (m_folderBrowser && QDir(albumDir).exists()) {
+                m_folderBrowser->navigateTo(albumDir, true);
+            }
+        });
+        menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
+                       QStringLiteral("Abrir carpeta del álbum"), this, [albumDir]() {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(albumDir));
+        });
+        menu.exec(m_groupList->viewport()->mapToGlobal(pos));
+    } else if (m_viewMode == ViewMode::Artists) {
+        const QString artist = item->data(Qt::UserRole).toString();
+        if (artist.isEmpty()) return;
+        const QList<Track> artistTracks = m_db->queryTracks(QString(), artist, QString(), false);
+        if (artistTracks.isEmpty()) return;
+
+        QMenu menu(this);
+        menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
+                       QStringLiteral("Reproducir artista"), this, [this, artistTracks]() {
+            m_player->setQueueAndPlay(artistTracks, 0);
+        });
+        menu.addAction(QStringLiteral("Añadir a la cola"), this, [this, artistTracks]() {
+            m_player->enqueueTracks(artistTracks);
+        });
+        menu.addSeparator();
+        menu.addAction(themeIcon(QStringLiteral("document-edit")),
+                       QStringLiteral("Editar metadatos (%1 pistas)...").arg(artistTracks.size()),
+                       this, [this, artistTracks]() {
+            editTracksMetadata(artistTracks);
+        });
+        menu.exec(m_groupList->viewport()->mapToGlobal(pos));
+    }
+}
+
+void MainWindow::showAlbumsTableContextMenu(const QPoint &pos) {
+    if (m_viewMode != ViewMode::Albums) return;
+    const QModelIndex idx = m_albumsTable->indexAt(pos);
+    if (!idx.isValid()) return;
+
+    auto *titleItem = m_albumsTable->item(idx.row(), kColAlbTitle);
+    if (!titleItem) return;
+
+    const QString album = titleItem->data(Qt::UserRole).toString();
+    const QString artist = titleItem->data(Qt::UserRole + 1).toString();
+    const QList<Track> albumTracks = m_db->queryTracks(QString(), artist, album, false);
+    if (albumTracks.isEmpty()) return;
+
+    QMenu menu(this);
+    menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
+                   QStringLiteral("Reproducir álbum"), this, [this, albumTracks]() {
+        m_player->setQueueAndPlay(albumTracks, 0);
+    });
+    menu.addAction(QStringLiteral("Añadir álbum a la cola"), this, [this, albumTracks]() {
+        m_player->enqueueTracks(albumTracks);
+    });
+    menu.addSeparator();
+    menu.addAction(themeIcon(QStringLiteral("document-edit")),
+                   QStringLiteral("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
+                   this, [this, albumTracks]() {
+        editTracksMetadata(albumTracks);
+    });
+    const QString albumDir = QFileInfo(albumTracks.first().filePath).absolutePath();
+    menu.addAction(themeIcon(QStringLiteral("folder"), QStyle::SP_DirIcon),
+                   QStringLiteral("Ver en Carpetas"), this, [this, albumDir]() {
+        for (int i = 0; i < m_navList->count(); ++i) {
+            if (static_cast<ViewMode>(m_navList->item(i)->data(Qt::UserRole).toInt()) == ViewMode::Folders) {
+                m_navList->setCurrentRow(i);
+                break;
+            }
+        }
+        if (m_folderBrowser && QDir(albumDir).exists()) {
+            m_folderBrowser->navigateTo(albumDir, true);
+        }
+    });
+    menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
+                   QStringLiteral("Abrir carpeta del álbum"), this, [albumDir]() {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(albumDir));
+    });
+    menu.exec(m_albumsTable->viewport()->mapToGlobal(pos));
+}
+
 void MainWindow::refreshPlaylistsSidebar() {
     const qint64 prevId = m_activePlaylistId;
     m_playlistList->clear();
@@ -1106,6 +1322,21 @@ void MainWindow::refreshCurrentView() {
     const QString query = m_searchEdit->text().trimmed();
     if (m_albumViewBar) {
         m_albumViewBar->setVisible(m_viewMode == ViewMode::Albums);
+    }
+
+    if (m_viewMode == ViewMode::Folders) {
+        m_viewHeaderLabel->setText(QStringLiteral("Carpetas de la biblioteca"));
+        m_viewHeaderLabel->setToolTip(m_viewHeaderLabel->text());
+        if (m_centerStack && m_folderBrowser) {
+            m_centerStack->setCurrentWidget(m_folderBrowser);
+            m_folderBrowser->setFilterText(query);
+            m_folderBrowser->openInitialView();
+        }
+        return;
+    }
+
+    if (m_centerStack && m_centerSplitter) {
+        m_centerStack->setCurrentWidget(m_centerSplitter);
     }
 
     if (m_viewMode == ViewMode::Artists) {
@@ -1357,6 +1588,10 @@ void MainWindow::manageLibraryFolders() {
     layout->addWidget(infoLbl);
 
     auto *list = new QListWidget(&dlg);
+    if (m_hideScrollBars) {
+        list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    }
     auto populateList = [&]() {
         list->clear();
         for (const QString &folder : m_db->libraryFolders()) {
@@ -1682,6 +1917,14 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
         }
     });
 
+    menu.addAction(themeIcon(QStringLiteral("document-edit")),
+                   selected.size() == 1
+                       ? QStringLiteral("Editar metadatos...")
+                       : QStringLiteral("Editar metadatos (%1 pistas)...").arg(selected.size()),
+                   this, [this, selected]() {
+        editTracksMetadata(selected);
+    });
+
     menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
                    QStringLiteral("Abrir carpeta del archivo"), this, [first = selected.first()]() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(first.filePath).absolutePath()));
@@ -1691,9 +1934,57 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
 }
 
 void MainWindow::playAllVisible(bool shuffled) {
-    if (m_visibleTracks.isEmpty()) return;
+    QList<Track> tracks = (m_viewMode == ViewMode::Folders && m_folderBrowser)
+                              ? m_folderBrowser->collectTracksInCurrentFolder()
+                              : m_visibleTracks;
+    if (tracks.isEmpty()) return;
     m_player->setShuffle(shuffled);
-    m_player->setQueueAndPlay(m_visibleTracks, 0);
+    m_player->setQueueAndPlay(tracks, 0);
+}
+
+void MainWindow::editTracksMetadata(const QList<Track> &tracks) {
+    if (tracks.isEmpty()) return;
+
+    MetadataEditorDialog dlg(tracks, m_hideScrollBars, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const QList<Track> &updated = dlg.updatedTracks();
+    if (updated.isEmpty()) return;
+
+    m_db->upsertTracks(updated);
+
+    // Refresh any live playback / queue entries and persist portable folder DBs
+    QSet<QString> foldersToSave;
+    const QStringList accessibleFolders = m_db->accessibleLibraryFolders();
+    for (const Track &t : updated) {
+        m_player->updateTrackMetadata(t);
+        const QString cleanPath = QDir::cleanPath(t.filePath);
+        for (const QString &folder : accessibleFolders) {
+            const QString cleanFolder = QDir::cleanPath(folder);
+            if (cleanPath == cleanFolder || cleanPath.startsWith(cleanFolder + QLatin1Char('/'))) {
+                foldersToSave.insert(cleanFolder);
+            }
+        }
+    }
+    for (const QString &folder : foldersToSave) {
+        m_db->savePortableDatabase(folder);
+    }
+
+    if (m_viewMode == ViewMode::Folders && m_folderBrowser) {
+        m_folderBrowser->refresh();
+    }
+    statusBar()->showMessage(
+        QStringLiteral("Metadatos actualizados en %1 archivo(s).").arg(updated.size()),
+        4500);
+}
+
+void MainWindow::onFolderPathRenamed(const QString &oldPath, const QString &newPath) {
+    const int updatedRows = m_db->renameTrackPaths(oldPath, newPath);
+    statusBar()->showMessage(
+        QStringLiteral("Renombrado a «%1» (%2 pista(s) actualizadas en la biblioteca).")
+            .arg(QFileInfo(newPath).fileName())
+            .arg(updatedRows),
+        4500);
 }
 
 // --- Scanner Slots ---
@@ -2011,6 +2302,9 @@ void MainWindow::setScrollBarsHidden(bool hidden) {
     if (m_lyricsWidget) {
         m_lyricsWidget->setScrollBarsHidden(hidden);
     }
+    if (m_folderBrowser) {
+        m_folderBrowser->setScrollBarsHidden(hidden);
+    }
 
     if (m_hideScrollBarsAction && m_hideScrollBarsAction->isChecked() != hidden) {
         m_hideScrollBarsAction->blockSignals(true);
@@ -2209,18 +2503,30 @@ void MainWindow::showAudioDeviceDialog() {
     engineForm->addRow(QStringLiteral("Resampling:"), resamplerCombo);
     outLayout->addWidget(engineGroup);
 
-    // Group 2: Live Signal Path & Kernel DAC specifications
+    // Group 2: Live Signal Path & Kernel DAC specifications (scrollable so dialog always fits on screen)
     auto *spGroup = new QGroupBox(QStringLiteral("Ruta de señal y hardware en vivo (Signal Path)"), outTab);
-    auto *spForm = new QFormLayout(spGroup);
+    auto *spGroupLayout = new QVBoxLayout(spGroup);
+    spGroupLayout->setContentsMargins(6, 6, 6, 6);
+
+    auto *spScroll = new QScrollArea(spGroup);
+    spScroll->setWidgetResizable(true);
+    spScroll->setFrameShape(QFrame::NoFrame);
+    spScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    spScroll->setVerticalScrollBarPolicy(m_hideScrollBars ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    spScroll->setMinimumHeight(130);
+
+    auto *spContent = new QWidget(spScroll);
+    auto *spForm = new QFormLayout(spContent);
+    spForm->setContentsMargins(2, 2, 6, 2);
     spForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     spForm->setRowWrapPolicy(QFormLayout::DontWrapRows);
     spForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
     spForm->setVerticalSpacing(7);
 
     auto makeValLbl = [&](bool selectable = false) {
-        auto *lbl = new QLabel(spGroup);
+        auto *lbl = new QLabel(spContent);
         lbl->setWordWrap(true);
-        lbl->setMinimumWidth(420);
+        lbl->setMinimumWidth(380);
         lbl->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         lbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         if (selectable) {
@@ -2251,16 +2557,23 @@ void MainWindow::showAudioDeviceDialog() {
     } else {
         spPwRatesLbl->hide();
     }
-    outLayout->addWidget(spGroup);
-    outLayout->addStretch();
+
+    spScroll->setWidget(spContent);
+    spGroupLayout->addWidget(spScroll);
+    outLayout->addWidget(spGroup, 1);
 
     tabs->addTab(outTab, themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
                  QStringLiteral("Salida y Signal Path"));
 
     // =========================================================================
-    // TAB 2: Ecualizador gráfico (10 bandas) y ReplayGain
+    // TAB 2: Ecualizador gráfico (10 bandas) y ReplayGain (scrollable on compact screens)
     // =========================================================================
-    auto *eqTab = new QWidget(tabs);
+    auto *eqScroll = new QScrollArea(tabs);
+    eqScroll->setWidgetResizable(true);
+    eqScroll->setFrameShape(QFrame::NoFrame);
+    eqScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    eqScroll->setVerticalScrollBarPolicy(m_hideScrollBars ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    auto *eqTab = new QWidget(eqScroll);
     auto *eqLayout = new QVBoxLayout(eqTab);
 
     auto *bpNoticeLbl = new QLabel(
@@ -2379,8 +2692,9 @@ void MainWindow::showAudioDeviceDialog() {
     rgForm->addRow(QStringLiteral("Preamplificación:"), rgPreRow);
     eqLayout->addWidget(rgGroup);
     eqLayout->addStretch();
+    eqScroll->setWidget(eqTab);
 
-    tabs->addTab(eqTab, themeIcon(QStringLiteral("view-media-equalizer"), QStyle::SP_MediaVolume),
+    tabs->addTab(eqScroll, themeIcon(QStringLiteral("view-media-equalizer"), QStyle::SP_MediaVolume),
                  QStringLiteral("Ecualizador y ReplayGain"));
 
     // =========================================================================
@@ -2658,7 +2972,6 @@ void MainWindow::showAudioDeviceDialog() {
         const auto b = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
         populateDeviceCombo(b);
         applySettingsFromUi();
-        dlg.adjustSize();
     });
     connect(deviceCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applySettingsFromUi(); });
     connect(bitPerfectCheck, &QCheckBox::toggled, &dlg, [&](bool) { applySettingsFromUi(); });
@@ -2729,7 +3042,12 @@ void MainWindow::showAudioDeviceDialog() {
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
     rootLayout->addWidget(btns);
 
-    dlg.adjustSize();
+    // Cap vertical height cleanly to screen available geometry so the dialog never overflows
+    const QScreen *scr = screen();
+    const int availH = scr ? scr->availableGeometry().height() : 720;
+    const int maxH = std::max(420, availH - 60);
+    dlg.setMaximumHeight(maxH);
+    dlg.resize(700, std::min(580, maxH));
     dlg.exec();
 }
 
@@ -2738,7 +3056,7 @@ void MainWindow::showAboutDialog() {
         this,
         QStringLiteral("Acerca de Music Player Qt"),
         QStringLiteral(
-            "<h3>Music Player Qt 1.4</h3>"
+            "<h3>Music Player Qt 1.5</h3>"
             "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
             "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa), "
             "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
@@ -2757,6 +3075,9 @@ void MainWindow::saveSettings() {
     s.setValue(QStringLiteral("ui/visualizerMode"), static_cast<int>(m_visualizer->mode()));
     s.setValue(QStringLiteral("ui/hideScrollBars"), m_hideScrollBars);
     s.setValue(QStringLiteral("ui/albumViewMode"), static_cast<int>(m_albumViewMode));
+    if (m_folderBrowser) {
+        s.setValue(QStringLiteral("ui/folderViewMode"), static_cast<int>(m_folderBrowser->viewMode()));
+    }
 }
 
 void MainWindow::loadSettings() {
@@ -2765,13 +3086,18 @@ void MainWindow::loadSettings() {
         restoreGeometry(s.value(QStringLiteral("window/geometry")).toByteArray());
     }
     const float vol = static_cast<float>(s.value(QStringLiteral("player/volume"), 0.8).toDouble());
-    m_player->setVolume(vol);
-    m_volumeSlider->setValue(qRound(vol * 100.0f));
+    if (!m_player->syncVolumeFromHardware()) {
+        m_player->setVolume(vol);
+    }
+    m_volumeSlider->blockSignals(true);
+    m_volumeSlider->setValue(qRound(m_player->volume() * 100.0f));
+    m_volumeSlider->blockSignals(false);
     m_player->setShuffle(s.value(QStringLiteral("player/shuffle"), false).toBool());
     m_player->setRepeatMode(static_cast<RepeatMode>(s.value(QStringLiteral("player/repeat"), 0).toInt()));
     m_visualizer->setMode(static_cast<VisualizerWidget::Mode>(s.value(QStringLiteral("ui/visualizerMode"), 0).toInt()));
     setScrollBarsHidden(s.value(QStringLiteral("ui/hideScrollBars"), false).toBool());
     setAlbumViewMode(s.value(QStringLiteral("ui/albumViewMode"), 0).toInt());
+    setFolderViewMode(s.value(QStringLiteral("ui/folderViewMode"), 0).toInt());
 
     const QByteArray savedDevId = s.value(QStringLiteral("audio/deviceId")).toByteArray();
     if (!savedDevId.isEmpty()) {

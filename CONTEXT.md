@@ -5,7 +5,7 @@ Documento de referencia rápida para proporcionar contexto en futuras conversaci
 ## Resumen general
 
 - **Ruta local**: `/home/angel/Programs/music-player-qt`
-- **Repositorio GitHub**: `https://github.com/Fimbrostilk/music-player-qt` (rama `main`, última Release: **`v1.4.0`**)
+- **Repositorio GitHub**: `https://github.com/Fimbrostilk/music-player-qt` (rama `main`, última Release: **`v1.5.0`**)
 - **Lenguaje / Stack**: C++20, CMake ≥ 3.20, Qt 6 (Escritorio: **Qt Widgets**; Android: **Qt Quick / QML**), SQLite (`Qt6::Sql`), TagLib 2, `Qt6::Multimedia`.
 - **Extras en Linux**: `Qt6::DBus` (MPRIS2) y motor audiófilo nativo (`libpipewire-0.3`, `libasound`, `libavformat`, `libavcodec`, `libavutil`, `libswresample` + SoXR).
 - **Entorno de desarrollo**:
@@ -25,10 +25,10 @@ Definido en `CMakeLists.txt`.
 - `src/core/`:
   - `LibraryDatabase.h/.cpp`: base de datos SQLite local (`tracks`, `playlists`, `playlist_tracks`, `library_folders` con `portable_mtime`, esquema v3), importación y exportación `.m3u`/`.m3u8`, y **base de datos portable por carpeta de biblioteca (`<carpeta>/.music-player-qt.db`)**. La BD portable usa `PRAGMA journal_mode = DELETE`, guarda rutas relativas (`rel_path`), favoritos, `play_count`, `last_modified`, playlists y carátulas (`rel:<ruta>` o `cache:<hash>.jpg` + tabla `covers` con blobs JPEG deduplicados), permitiendo usar una biblioteca en cualquier computadora sin reescanear. Incluye detección de carpetas inaccesibles/desconectadas (`isFolderAccessible()`, incluyendo puntos de montaje vacíos) para conservar todos los datos cuando una unidad externa no está conectada. Agrupa álbumes por `COALESCE(NULLIF(album_artist, ''), artist)` con `COLLATE NOCASE` para evitar fragmentar álbumes con colaboraciones.
   - `LibraryScanner.h/.cpp`: escaneo recursivo en segundo plano (`QtConcurrent`) que solo reindexa archivos nuevos o modificados (tolerancia de ±2 s en `mtime` para FAT32/exFAT multiplataforma), omite carpetas inaccesibles y notifica `cancelled` en `scanFinished` para nunca borrar pistas si el escaneo se cancela.
-  - `MetadataReader.h/.cpp`: lectura de metadatos con TagLib 2 (incluye `ALBUMARTIST`, extracción y caché de carátulas incrustadas y respaldo en `cover.jpg`/`folder.jpg`).
+  - `MetadataReader.h/.cpp`: lectura y escritura (`MetadataEdit`, `writeTrackMetadata`) de metadatos con TagLib 2 (título, artista, álbum, `ALBUMARTIST`, género, año, número de pista, extracción/caché y reemplazo o eliminación de carátulas incrustadas vía `setComplexProperties("PICTURE", ...)`, y respaldo en `cover.jpg`/`folder.jpg`).
   - `LyricsParser.h/.cpp`: parser de `.lrc` sincronizados (con `[offset:]` y múltiples marcas de tiempo por línea) y texto plano.
   - `PlayerController.h/.cpp`: cola, shuffle, repeat, volumen/mute, selección de dispositivo y puente transparente entre `LinuxAudioEngine` (cuando `HAVE_LINUX_AUDIO_ENGINE` está definido y el backend no es `QtMultimedia`) y `QMediaPlayer` (Windows, Android y respaldo).
-  - `MprisAdaptor.h/.cpp`: integración MPRIS2 (`Qt6::DBus`) para KDE Plasma y pantalla de bloqueo.
+  - `MprisAdaptor.h/.cpp`: integración MPRIS2 (`Qt6::DBus`) para KDE Plasma y pantalla de bloqueo, incluyendo control bidireccional de `Volume` sincronizado con mezclador hardware ALSA y estado de silencio (`muted`), más `xesam:albumArtist`.
 - `src/audio/` (**Motor audiófilo nativo Linux**):
   - `AudioConfig.h/.cpp`: `AudioEngineSettings` (persistencia `QSettings`), `EqualizerSettings`, `AlsaCardInfo`, `PipeWireSinkInfo`, `SignalPathInfo`.
   - `AudioDsp.h/.cpp`: ecualizador gráfico de 10 bandas (`31 Hz–16 kHz`) IIR biquad en `double` (Direct Form II Transposed), 9 preajustes, preamp, ReplayGain, volumen por software, limitador suave por encima de `0.985` y bypass bit-exacto en modo Bit-Perfect.
@@ -39,14 +39,17 @@ Definido en `CMakeLists.txt`.
 ### 2. Interfaz de Escritorio (`src/ui/`)
 
 - `MainWindow.h/.cpp`:
-  - Navegación por *Todas las canciones*, *Artistas*, *Álbumes*, *Favoritos*, playlists y buscador en tiempo real.
+  - Navegación por *Todas las canciones*, *Artistas*, *Álbumes*, *Favoritos*, *Carpetas* (explorador estilo Dolphin), playlists y buscador en tiempo real.
   - Vistas de álbumes al estilo Dolphin: *Iconos*, *Compacta* y *Detallada* (tabla de una sola línea con miniatura, artista, año, pistas y duración). En toda la sección central (tablas de pistas/álbumes, lista de artistas y encabezado) se muestran tooltips completos al pasar el cursor (sin marquesina).
+  - Menú contextual en pistas, álbumes (Iconos/Compacta/Detallada), artistas y explorador de carpetas con edición de metadatos (individual o por lotes/álbumes) que actualiza etiquetas en disco, BD local, BD portable `.music-player-qt.db` y cola en vivo.
   - Panel *Ahora suena* y barra inferior con `MarqueeLabel` de una sola línea para título, artista y álbum (evitando solapamientos con la carátula en ventanas pequeñas) y botón compacto *Salida* junto a *Favorito* que abre directamente *Motor de audio, DAC y Ecualizador* y muestra la ruta de señal completa en tooltip.
-  - Opción para ocultar scrollbars (*Ver → Ocultar barras de desplazamiento*) e iconos adaptativos al tema de KDE Plasma.
-  - Diálogo de 2 pestañas *Motor de audio, DAC y Ecualizador* (*Reproducción → Motor de audio, DAC y Ecualizador...*, clic en la barra de estado o clic en *Salida* en *Ahora suena*):
-    - Pestaña 1: selector de motor/DAC, Bit-Perfect, Gapless, volumen Hardware/Software, calidad SoXR y **Ruta de señal en vivo (Signal Path)** actualizada cada 1 s desde `/proc/asound`.
-    - Pestaña 2: ecualizador de 10 bandas + preamp + preajustes en tiempo real y ReplayGain.
-- `MarqueeLabel.h/.cpp`: etiqueta reutilizable de una sola línea compatible con HiDPI y tema KDE (`QPalette`) con desplazamiento marquesina suave, pausa inicial/al pasar el cursor, desvanecimiento suave en los bordes y tooltip completo.
+  - Menú *Ver* con *Vista de álbumes*, *Vista de carpetas* (ambos sincronizados con *Iconos/Compacta/Detallada*), *Ocultar barras de desplazamiento* (aplicado a todas las vistas y diálogos con scroll) e iconos adaptativos al tema de KDE Plasma.
+  - Diálogo de 2 pestañas *Motor de audio, DAC y Ecualizador* (*Reproducción → Motor de audio, DAC y Ecualizador...*, clic en la barra de estado o clic en *Salida* en *Ahora suena*), con altura limitada dinámicamente a la pantalla disponible:
+    - Pestaña 1: selector de motor/DAC, Bit-Perfect, Gapless, volumen Hardware/Software, calidad SoXR y **Ruta de señal en vivo (Signal Path)** dentro de un `QScrollArea` actualizada cada 1 s desde `/proc/asound`.
+    - Pestaña 2: ecualizador de 10 bandas + preamp + preajustes en tiempo real y ReplayGain (desplazable en pantallas compactas).
+- `FolderBrowserWidget.h/.cpp`: explorador de carpetas de la biblioteca al estilo Dolphin con barra de migas de pan clicable, historial Atrás/Adelante/Subir/Inicio (atajos `Alt+Izq/Der`, `Retroceso`, `F2`, `F5` y botones del ratón), vistas *Iconos* (con miniaturas de carátulas sobre carpetas), *Compacta* y *Detallada*, renombrado de archivos/carpetas sincronizado con `LibraryDatabase::renameTrackPaths`, creación de subcarpetas, reproducción y edición de metadatos por álbum o archivo.
+- `MetadataEditorDialog.h/.cpp`: editor nativo de metadatos (TagLib 2) con modo individual y modo por lotes/álbum (casillas por campo para preservar valores distintos, autonumeración secuencial `1..N`, cambio/eliminación de carátula incrustada).
+- `MarqueeLabel.h/.cpp`: etiqueta reutilizable de una sola línea compatible con HiDPI y tema KDE (`QPalette`) con desplazamiento marquesina suave, pausa inicial/al pasar el cursor, desvanecimiento gradual (*smoothstep*) en los bordes sin saltos al reiniciar el ciclo y tooltip completo.
 - `VisualizerWidget.h/.cpp`: analizador FFT de espectro con picos, forma de onda y modo combinado.
 - `LyricsWidget.h/.cpp`: visor de letras sincronizadas con salto por clic y encabezado con `MarqueeLabel`.
 
@@ -57,11 +60,11 @@ Definido en `CMakeLists.txt`.
 
 ### 4. Tests y CI/CD
 
-- `tests/test_music_core.h/.cpp`: 13 pruebas (`QtTest`): parser LRC, CRUD SQLite, BD portable multiplataforma (`.music-player-qt.db` entre equipos/rutas distintas con carátulas, favoritos, `play_count` y playlists sin reescanear), protección de datos con carpetas offline/desconectadas, agrupación de álbumes con colaboraciones, playlists/M3U, cola/shuffle/repeat, `AudioDsp` (bypass Bit-Perfect, EQ y limitador), parsers de `/proc/asound` + PipeWire, y `FfmpegDecoder` + resampling SoXR.
+- `tests/test_music_core.h/.cpp`: 14 pruebas (`QtTest`): parser LRC, CRUD SQLite, BD portable multiplataforma (`.music-player-qt.db` entre equipos/rutas distintas con carátulas, favoritos, `play_count` y playlists sin reescanear), protección de datos con carpetas offline/desconectadas, escritura de metadatos/carátulas con TagLib 2 y renombrado de rutas en BD (`renameTrackPaths`), agrupación de álbumes con colaboraciones, playlists/M3U, cola/shuffle/repeat, `AudioDsp` (bypass Bit-Perfect, EQ y limitador), parsers de `/proc/asound` + PipeWire, y `FfmpegDecoder` + resampling SoXR.
 - `.github/workflows/release.yml`: en cada push a `main` o tag `v*` compila y publica:
   - **Linux (`x86_64` AppImage)**: Qt 6.8.3 + motor nativo Linux (PipeWire, ALSA, FFmpeg).
   - **Windows (`x64` Portable ZIP)**: MSYS2 UCRT64 + `Qt6Multimedia`.
-  - **Android 7.0+ (`arm64-v8a` APK)**: Qt 6.4.3 + NDK r23b + API 24/31 (`QT_ANDROID_VERSION_CODE = 5` en `v1.4.0`).
+  - **Android 7.0+ (`arm64-v8a` APK)**: Qt 6.4.3 + NDK r23b + API 24/31 (`QT_ANDROID_VERSION_CODE = 6` en `v1.5.0`).
 
 ## Compilación y pruebas locales
 

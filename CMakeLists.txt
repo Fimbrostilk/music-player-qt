@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(music-player-qt VERSION 1.4.0 LANGUAGES CXX)
+project(music-player-qt VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -142,7 +142,7 @@ if(ANDROID)
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
         QT_ANDROID_MIN_SDK_VERSION 24
         QT_ANDROID_TARGET_SDK_VERSION 31
-        QT_ANDROID_VERSION_CODE 5
+        QT_ANDROID_VERSION_CODE 6
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
         QT_QML_ROOT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/mobile/qml"
     )
@@ -150,8 +150,12 @@ else()
     # Desktop GUI application (Linux & Windows)
     add_executable(music-player-qt WIN32
         src/main.cpp
+        src/ui/FolderBrowserWidget.h
+        src/ui/FolderBrowserWidget.cpp
         src/ui/MarqueeLabel.h
         src/ui/MarqueeLabel.cpp
+        src/ui/MetadataEditorDialog.h
+        src/ui/MetadataEditorDialog.cpp
         src/ui/VisualizerWidget.h
         src/ui/VisualizerWidget.cpp
         src/ui/LyricsWidget.h

@@ -859,6 +859,10 @@ qint64 LinuxAudioEngine::duration() const {
     return m_durationMs.load(std::memory_order_acquire);
 }
 
+int LinuxAudioEngine::activeAlsaCardIndex() const {
+    return m_activeAlsaCardIndex.load(std::memory_order_acquire);
+}
+
 SignalPathInfo LinuxAudioEngine::signalPath() const {
     QMutexLocker lock(&m_stateMutex);
     return m_signalPath;
@@ -907,7 +911,7 @@ void LinuxAudioEngine::closeOutput(bool releaseAlsaReservation) {
     m_activeSampleRate = 0;
     m_activeOutputFormatLabel.clear();
     m_activeOutputDeviceLabel.clear();
-    m_activeAlsaCardIndex = -1;
+    m_activeAlsaCardIndex.store(-1, std::memory_order_release);
     m_activeAlsaDeviceIndex = 0;
 }
 
@@ -972,7 +976,7 @@ bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
         m_activeSampleRate = alsaOut->negotiatedSampleRate();
         m_activeChannels = alsaOut->negotiatedChannels();
         m_activeOutputFormatLabel = alsaOut->formatLabel();
-        m_activeAlsaCardIndex = cardIdx;
+        m_activeAlsaCardIndex.store(cardIdx, std::memory_order_release);
         m_activeAlsaDeviceIndex = devIdx;
         m_output = std::move(alsaOut);
     } else {
@@ -991,7 +995,7 @@ bool LinuxAudioEngine::openOutputForDecoder(FfmpegDecoder &decoder) {
         m_activeChannels = pwOut->negotiatedChannels();
         m_activeOutputFormatLabel = pwOut->formatLabel();
         m_activeOutputDeviceLabel = pwOut->deviceLabel();
-        m_activeAlsaCardIndex = -1;
+        m_activeAlsaCardIndex.store(-1, std::memory_order_release);
         m_activeAlsaDeviceIndex = 0;
         m_output = std::move(pwOut);
     }
@@ -1154,8 +1158,9 @@ void LinuxAudioEngine::publishSignalPath(bool queryKernelHw) {
 
     if (queryKernelHw) {
         std::optional<AlsaCardInfo> hw;
-        if (m_workerSettings.backend == AudioBackendType::AlsaDirect && m_activeAlsaCardIndex >= 0) {
-            hw = LinuxHardwareProbe::queryLiveAlsaHardware(m_activeAlsaCardIndex, m_activeAlsaDeviceIndex);
+        const int activeCard = m_activeAlsaCardIndex.load(std::memory_order_acquire);
+        if (m_workerSettings.backend == AudioBackendType::AlsaDirect && activeCard >= 0) {
+            hw = LinuxHardwareProbe::queryLiveAlsaHardware(activeCard, m_activeAlsaDeviceIndex);
         } else {
             hw = LinuxHardwareProbe::findActiveHardwareCard(m_workerSettings.pipewireTarget);
         }

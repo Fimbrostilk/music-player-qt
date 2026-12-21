@@ -9,6 +9,7 @@
 #include "core/LibraryDatabase.h"
 #include "core/LibraryScanner.h"
 #include "core/LyricsParser.h"
+#include "core/MetadataReader.h"
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
@@ -16,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -312,6 +314,114 @@ void TestMusicCore::testOfflineLibraryFolderPreservesData() {
     const auto usbStillThere = db.trackByPath(tUsb.filePath);
     QVERIFY(usbStillThere.has_value());
     QVERIFY(usbStillThere->favorite);
+}
+
+void TestMusicCore::testMetadataWriteAndDatabasePathRename() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QString libRoot = tempDir.filePath(QStringLiteral("lib"));
+    const QString albumDir = libRoot + QStringLiteral("/OldAlbum");
+    QVERIFY(QDir().mkpath(albumDir));
+
+    // Create a valid tiny 44.1 kHz WAV file so TagLib can read/write ID3v2/RIFF tags + cover art
+    const QString wavPath = albumDir + QStringLiteral("/01.wav");
+    {
+        constexpr uint32_t sr = 44100;
+        constexpr uint16_t ch = 2;
+        constexpr uint16_t bits = 16;
+        constexpr uint32_t numFrames = 441;
+        constexpr uint32_t dataSize = numFrames * ch * (bits / 8);
+
+        QFile wav(wavPath);
+        QVERIFY(wav.open(QIODevice::WriteOnly));
+        QDataStream ds(&wav);
+        ds.setByteOrder(QDataStream::LittleEndian);
+        wav.write("RIFF", 4);
+        ds << static_cast<uint32_t>(36 + dataSize);
+        wav.write("WAVE", 4);
+        wav.write("fmt ", 4);
+        ds << static_cast<uint32_t>(16);
+        ds << static_cast<uint16_t>(1);
+        ds << ch;
+        ds << sr;
+        ds << static_cast<uint32_t>(sr * ch * (bits / 8));
+        ds << static_cast<uint16_t>(ch * (bits / 8));
+        ds << bits;
+        wav.write("data", 4);
+        ds << dataSize;
+        for (uint32_t i = 0; i < numFrames * ch; ++i) {
+            ds << static_cast<int16_t>(0);
+        }
+    }
+
+    // Create a real tiny JPEG cover image
+    const QString coverSrc = tempDir.filePath(QStringLiteral("new_cover.jpg"));
+    {
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(Qt::darkMagenta);
+        QVERIFY(img.save(coverSrc, "JPEG", 90));
+    }
+
+    // Write full metadata + embedded cover via TagLib 2
+    MetadataEdit edit;
+    edit.title = QStringLiteral("Canción Editada");
+    edit.artist = QStringLiteral("Artista Invitado");
+    edit.album = QStringLiteral("Álbum Nuevo");
+    edit.albumArtist = QStringLiteral("Artista Principal");
+    edit.genre = QStringLiteral("Rock Alternativo");
+    edit.year = 2026;
+    edit.trackNumber = 3;
+    edit.replaceCoverPath = coverSrc;
+
+    QString err;
+    QVERIFY2(MetadataReader::writeTrackMetadata(wavPath, edit, &err), qPrintable(err));
+
+    const QString cacheDir = tempDir.filePath(QStringLiteral("covers_cache"));
+    const Track readBack = MetadataReader::readTrack(wavPath, cacheDir);
+    QCOMPARE(readBack.title, QStringLiteral("Canción Editada"));
+    QCOMPARE(readBack.artist, QStringLiteral("Artista Invitado"));
+    QCOMPARE(readBack.album, QStringLiteral("Álbum Nuevo"));
+    QCOMPARE(readBack.albumArtist, QStringLiteral("Artista Principal"));
+    QCOMPARE(readBack.genre, QStringLiteral("Rock Alternativo"));
+    QCOMPARE(readBack.year, 2026);
+    QCOMPARE(readBack.trackNumber, 3);
+    QVERIFY(!readBack.coverPath.isEmpty());
+    QVERIFY(QFileInfo::exists(readBack.coverPath));
+
+    // Verify partial edit preserves untouched fields
+    MetadataEdit partial;
+    partial.year = 2027;
+    QVERIFY2(MetadataReader::writeTrackMetadata(wavPath, partial, &err), qPrintable(err));
+    const Track afterPartial = MetadataReader::readTrack(wavPath, cacheDir);
+    QCOMPARE(afterPartial.title, QStringLiteral("Canción Editada"));
+    QCOMPARE(afterPartial.albumArtist, QStringLiteral("Artista Principal"));
+    QCOMPARE(afterPartial.year, 2027);
+
+    // Verify LibraryDatabase::renameTrackPaths updates folder & file paths while preserving favorites & playlists
+    LibraryDatabase db;
+    QVERIFY(db.open(tempDir.filePath(QStringLiteral("rename_test.db"))));
+    QVERIFY(db.addLibraryFolder(libRoot));
+    const qint64 tid = db.upsertTrack(afterPartial);
+    QVERIFY(tid > 0);
+    QVERIFY(db.setFavorite(tid, true));
+    const qint64 plId = db.createPlaylist(QStringLiteral("Mis Favoritas"));
+    QVERIFY(plId > 0);
+    QVERIFY(db.addTracksToPlaylist(plId, {tid}));
+
+    const QString newAlbumDir = libRoot + QStringLiteral("/RenamedAlbum");
+    QVERIFY(QDir().rename(albumDir, newAlbumDir));
+    const int updated = db.renameTrackPaths(albumDir, newAlbumDir);
+    QCOMPARE(updated, 1);
+
+    const QString expectedNewFile = QDir::cleanPath(newAlbumDir + QStringLiteral("/01.wav"));
+    const auto renamedTrack = db.trackByPath(expectedNewFile);
+    QVERIFY(renamedTrack.has_value());
+    QCOMPARE(renamedTrack->id, tid);
+    QVERIFY(renamedTrack->favorite);
+    const auto plTracks = db.playlistTracks(plId);
+    QCOMPARE(plTracks.size(), 1);
+    QCOMPARE(plTracks.first().filePath, expectedNewFile);
 }
 
 void TestMusicCore::testAlbumGroupingWithCollaborations() {

@@ -46,6 +46,7 @@ public:
     bool upsertTracks(const QList<Track> &tracks);
     qint64 upsertTrack(const Track &track);
     int removeTracksNotInSet(const QStringList &folders, const QSet<QString> &existingPaths);
+    int renameTrackPaths(const QString &oldPath, const QString &newPath);
 
     QList<Track> queryTracks(const QString &search = QString(),
                              const QString &artist = QString(),

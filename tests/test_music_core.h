@@ -11,6 +11,7 @@ private slots:
     void testLibraryDatabaseCrudAndQueries();
     void testPortableLibraryDatabaseAcrossComputers();
     void testOfflineLibraryFolderPreservesData();
+    void testMetadataWriteAndDatabasePathRename();
     void testAlbumGroupingWithCollaborations();
     void testPlaylistsAndM3U();
     void testPlayerQueueShuffleAndRepeat();

@@ -1,5 +1,6 @@
 #include "core/MetadataReader.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -175,6 +176,127 @@ Track MetadataReader::readTrack(const QString &filePath, const QString &coverCac
     }
 
     return track;
+}
+
+bool MetadataReader::writeTrackMetadata(const QString &filePath,
+                                        const MetadataEdit &edit,
+                                        QString *errorOut) {
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile()) {
+        if (errorOut) *errorOut = QStringLiteral("El archivo no existe: %1").arg(filePath);
+        return false;
+    }
+    if (!fi.isWritable()) {
+        if (errorOut) *errorOut = QStringLiteral("Sin permisos de escritura: %1").arg(filePath);
+        return false;
+    }
+
+    const QString absPath = fi.absoluteFilePath();
+
+#ifdef Q_OS_WIN
+    TagLib::FileRef ref(TagLib::FileName(reinterpret_cast<const wchar_t *>(absPath.utf16())), false);
+#else
+    const QByteArray encodedPath = QFile::encodeName(absPath);
+    TagLib::FileRef ref(encodedPath.constData(), false);
+#endif
+
+    if (ref.isNull() || !ref.file() || !ref.tag()) {
+        if (errorOut) *errorOut = QStringLiteral("Formato no compatible para edición de etiquetas: %1").arg(fi.fileName());
+        return false;
+    }
+
+    auto toTagStr = [](const QString &s) {
+        const QByteArray utf8 = s.toUtf8();
+        return TagLib::String(utf8.constData(), TagLib::String::UTF8);
+    };
+
+    TagLib::Tag *tag = ref.tag();
+    if (edit.title.has_value()) {
+        tag->setTitle(toTagStr(*edit.title));
+    }
+    if (edit.artist.has_value()) {
+        tag->setArtist(toTagStr(*edit.artist));
+    }
+    if (edit.album.has_value()) {
+        tag->setAlbum(toTagStr(*edit.album));
+    }
+    if (edit.genre.has_value()) {
+        tag->setGenre(toTagStr(*edit.genre));
+    }
+    if (edit.year.has_value()) {
+        tag->setYear(static_cast<unsigned int>(std::max(0, *edit.year)));
+    }
+    if (edit.trackNumber.has_value()) {
+        tag->setTrack(static_cast<unsigned int>(std::max(0, *edit.trackNumber)));
+    }
+
+    if (edit.albumArtist.has_value()) {
+        TagLib::PropertyMap props = ref.file()->properties();
+        const QString val = edit.albumArtist->trimmed();
+        props.erase("ALBUM_ARTIST");
+        props.erase("ALBUM ARTIST");
+        if (val.isEmpty()) {
+            props.erase("ALBUMARTIST");
+        } else {
+            props.replace("ALBUMARTIST", TagLib::StringList(toTagStr(val)));
+        }
+        ref.file()->setProperties(props);
+    }
+
+#if TAGLIB_MAJOR_VERSION >= 2
+    if (edit.removeCover) {
+        ref.file()->setComplexProperties("PICTURE", {});
+    } else if (!edit.replaceCoverPath.isEmpty()) {
+        QFile imgFile(edit.replaceCoverPath);
+        if (!imgFile.open(QIODevice::ReadOnly)) {
+            if (errorOut) *errorOut = QStringLiteral("No se pudo abrir la imagen de carátula: %1").arg(edit.replaceCoverPath);
+            return false;
+        }
+        QByteArray rawBytes = imgFile.readAll();
+        imgFile.close();
+
+        const QString suffix = QFileInfo(edit.replaceCoverPath).suffix().toLower();
+        QByteArray mime = "image/jpeg";
+        if (suffix == QStringLiteral("png")) {
+            mime = "image/png";
+        } else if (suffix != QStringLiteral("jpg") && suffix != QStringLiteral("jpeg")) {
+            // Convert WebP/BMP/etc. into high-quality JPEG for broad audio tag compatibility
+            QImage img;
+            if (!img.loadFromData(rawBytes)) {
+                if (errorOut) *errorOut = QStringLiteral("Imagen de carátula no válida: %1").arg(edit.replaceCoverPath);
+                return false;
+            }
+            QByteArray jpegBytes;
+            QBuffer buf(&jpegBytes);
+            buf.open(QIODevice::WriteOnly);
+            if (!img.save(&buf, "JPEG", 92)) {
+                if (errorOut) *errorOut = QStringLiteral("No se pudo codificar la carátula a JPEG.");
+                return false;
+            }
+            rawBytes = jpegBytes;
+            mime = "image/jpeg";
+        }
+
+        if (rawBytes.isEmpty()) {
+            if (errorOut) *errorOut = QStringLiteral("El archivo de carátula está vacío.");
+            return false;
+        }
+
+        TagLib::VariantMap pic;
+        pic["data"] = TagLib::ByteVector(rawBytes.constData(), static_cast<unsigned int>(rawBytes.size()));
+        pic["pictureType"] = TagLib::String("Front Cover");
+        pic["mimeType"] = TagLib::String(mime.constData());
+        pic["description"] = TagLib::String("");
+        ref.file()->setComplexProperties("PICTURE", {pic});
+    }
+#endif
+
+    if (!ref.save()) {
+        if (errorOut) *errorOut = QStringLiteral("No se pudieron guardar los metadatos en: %1").arg(fi.fileName());
+        return false;
+    }
+
+    return true;
 }
 
 QString MetadataReader::readEmbeddedLyrics(const QString &filePath) {

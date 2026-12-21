@@ -42,6 +42,7 @@ public:
     QMediaPlayer::PlaybackState playbackState() const;
     qint64 position() const;
     qint64 duration() const;
+    int activeAlsaCardIndex() const;
     SignalPathInfo signalPath() const;
 
 signals:
@@ -126,7 +127,7 @@ private:
     bool m_useBitExactInt32 = false;
     QString m_activeOutputFormatLabel;
     QString m_activeOutputDeviceLabel;
-    int m_activeAlsaCardIndex = -1;
+    std::atomic<int> m_activeAlsaCardIndex{-1};
     int m_activeAlsaDeviceIndex = 0;
     double m_currentReplayGainDb = 0.0;
 

@@ -1170,6 +1170,86 @@ int LibraryDatabase::removeTracksNotInSet(const QStringList &folders, const QSet
     return static_cast<int>(toDelete.size());
 }
 
+int LibraryDatabase::renameTrackPaths(const QString &oldPath, const QString &newPath) {
+    const QString cleanOld = QDir::cleanPath(oldPath);
+    const QString cleanNew = QDir::cleanPath(newPath);
+    if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew || !isOpen()) {
+        return 0;
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName);
+    QList<QPair<qint64, QPair<QString, QString>>> updates; // id -> (newFilePath, newCoverPath)
+    {
+        QSqlQuery q(db);
+        if (!q.exec(QStringLiteral("SELECT id, file_path, cover_path FROM tracks"))) {
+            return 0;
+        }
+        while (q.next()) {
+            const qint64 id = q.value(0).toLongLong();
+            const QString fp = QDir::cleanPath(q.value(1).toString());
+            const QString cp = QDir::cleanPath(q.value(2).toString());
+
+            QString updatedFp = fp;
+            QString updatedCp = cp;
+            bool changed = false;
+
+            if (fp == cleanOld) {
+                updatedFp = cleanNew;
+                changed = true;
+            } else if (isPathUnderFolder(fp, cleanOld)) {
+                updatedFp = cleanNew + fp.mid(cleanOld.size());
+                changed = true;
+            }
+
+            if (!cp.isEmpty()) {
+                if (cp == cleanOld) {
+                    updatedCp = cleanNew;
+                    changed = true;
+                } else if (isPathUnderFolder(cp, cleanOld)) {
+                    updatedCp = cleanNew + cp.mid(cleanOld.size());
+                    changed = true;
+                }
+            }
+
+            if (changed) {
+                updates.append({id, {updatedFp, updatedCp}});
+            }
+        }
+    }
+
+    if (updates.isEmpty()) {
+        return 0;
+    }
+
+    if (!db.transaction()) {
+        return 0;
+    }
+
+    QSqlQuery upd(db);
+    upd.prepare(QStringLiteral("UPDATE tracks SET file_path = ?, cover_path = ? WHERE id = ?"));
+    for (const auto &u : updates) {
+        upd.bindValue(0, nonNull(u.second.first));
+        upd.bindValue(1, nonNull(u.second.second));
+        upd.bindValue(2, u.first);
+        if (!upd.exec()) {
+            db.rollback();
+            return 0;
+        }
+    }
+
+    if (!db.commit()) {
+        return 0;
+    }
+
+    const QString owner = owningLibraryFolder(cleanNew);
+    if (!owner.isEmpty() && isFolderAccessible(owner)) {
+        savePortableDatabase(owner);
+    }
+
+    emit libraryChanged();
+    return static_cast<int>(updates.size());
+}
+
 QList<Track> LibraryDatabase::queryTracks(const QString &search,
                                           const QString &artist,
                                           const QString &album,

@@ -35,7 +35,12 @@ PlayerController::PlayerController(QObject *parent)
 
     connect(m_linuxEngine, &LinuxAudioEngine::playbackStateChanged,
             this, [this](QMediaPlayer::PlaybackState st) {
-        if (isUsingLinuxAudioEngine()) emit playbackStateChanged(st);
+        if (isUsingLinuxAudioEngine()) {
+            if (st == QMediaPlayer::PlayingState) {
+                syncVolumeFromHardware();
+            }
+            emit playbackStateChanged(st);
+        }
     });
     connect(m_linuxEngine, &LinuxAudioEngine::positionChanged,
             this, [this](qint64 pos) {
@@ -248,6 +253,14 @@ void PlayerController::refreshSignalPath() {
 }
 
 int PlayerController::resolveHardwareMixerCardIndex() const {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+    if (m_linuxEngine) {
+        const int liveCard = m_linuxEngine->activeAlsaCardIndex();
+        if (liveCard >= 0) {
+            return liveCard;
+        }
+    }
+#endif
     if (m_engineSettings.backend == AudioBackendType::AlsaDirect) {
         static const QRegularExpression hwRe(QStringLiteral(R"re(hw:(\d+))re"));
         const auto m = hwRe.match(m_engineSettings.alsaDevice);
@@ -258,6 +271,23 @@ int PlayerController::resolveHardwareMixerCardIndex() const {
         return hw->cardIndex;
     }
     return m_engineSettings.alsaCardIndex;
+}
+
+bool PlayerController::syncVolumeFromHardware() {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+    if (isUsingLinuxAudioEngine() &&
+        m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+        const int cardIdx = resolveHardwareMixerCardIndex();
+        if (cardIdx >= 0) {
+            if (const auto hwVol = LinuxHardwareProbe::readAlsaMixerVolume(cardIdx)) {
+                m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
+                emit volumeChanged(m_volume);
+                return true;
+            }
+        }
+    }
+#endif
+    return false;
 }
 
 void PlayerController::syncNextGaplessTrack() {
@@ -679,14 +709,39 @@ void PlayerController::setVolume(float volume) {
     const float clamped = std::clamp(volume, 0.0f, 1.0f);
     m_volume = clamped;
 
+    // Raising volume above 0 automatically unmutes (essential for MPRIS2 / KDE Media Player wheel control)
+    if (clamped > 0.001f && m_muted) {
+        m_muted = false;
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+        if (isUsingLinuxAudioEngine() && m_linuxEngine) {
+            if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+                const int cardIdx = resolveHardwareMixerCardIndex();
+                if (cardIdx >= 0) {
+                    LinuxHardwareProbe::setAlsaMixerMute(cardIdx, false);
+                }
+            }
+            m_linuxEngine->setMuted(false);
+        } else
+#endif
+        {
+            m_audioOutput->setMuted(false);
+        }
+        emit mutedChanged(false);
+    }
+
 #ifdef HAVE_LINUX_AUDIO_ENGINE
     if (isUsingLinuxAudioEngine() && m_linuxEngine) {
         if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
             const int cardIdx = resolveHardwareMixerCardIndex();
+            bool hwOk = false;
             if (cardIdx >= 0) {
-                LinuxHardwareProbe::setAlsaMixerVolume(cardIdx, clamped);
+                hwOk = LinuxHardwareProbe::setAlsaMixerVolume(cardIdx, clamped);
+                if (hwOk) {
+                    // Ensure 0% truly silences DACs whose minimum hardware step is non-zero, and unmute > 0%
+                    LinuxHardwareProbe::setAlsaMixerMute(cardIdx, clamped <= 0.0001f);
+                }
             }
-            m_linuxEngine->setVolume(1.0f);
+            m_linuxEngine->setVolume(hwOk ? 1.0f : clamped);
         } else {
             m_linuxEngine->setVolume(clamped);
         }

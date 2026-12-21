@@ -166,15 +166,21 @@ void MarqueeLabel::paintEvent(QPaintEvent *) {
             ip.drawText(QPointF(x2, static_cast<double>(baselineY)), m_text);
         }
 
-        // Soft alpha fade at edges (left edge only once scrolled past origin)
+        // Smooth gradual alpha fade at edges:
+        // Left-edge fade smoothly eases in as scrolling starts and eases back out to fully opaque
+        // as the looped text approaches x = 0, avoiding any abrupt jump when the cycle completes.
         const double fadeFrac = std::clamp(static_cast<double>(kFadePx) / static_cast<double>(availW), 0.0, 0.25);
         if (fadeFrac > 0.0) {
+            const double rampPx = std::max(static_cast<double>(kFadePx) * 1.5, 20.0);
+            const double distFromOrigin = std::min(m_offset, std::max(0.0, static_cast<double>(cycle) - m_offset));
+            const double t = std::clamp(distFromOrigin / rampPx, 0.0, 1.0);
+            const double eased = t * t * (3.0 - 2.0 * t); // smoothstep
+            const int leftEdgeAlpha = static_cast<int>(std::lround(255.0 * (1.0 - eased)));
+
             QLinearGradient mask(0.0, 0.0, static_cast<double>(availW), 0.0);
-            if (m_offset > 1.0) {
-                mask.setColorAt(0.0, QColor(0, 0, 0, 0));
+            mask.setColorAt(0.0, QColor(0, 0, 0, leftEdgeAlpha));
+            if (leftEdgeAlpha < 255) {
                 mask.setColorAt(fadeFrac, QColor(0, 0, 0, 255));
-            } else {
-                mask.setColorAt(0.0, QColor(0, 0, 0, 255));
             }
             mask.setColorAt(1.0 - fadeFrac, QColor(0, 0, 0, 255));
             mask.setColorAt(1.0, QColor(0, 0, 0, 0));

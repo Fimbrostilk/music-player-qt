@@ -72,6 +72,7 @@ public:
     void setAudioEngineSettings(const AudioEngineSettings &settings);
     SignalPathInfo signalPath() const;
     void refreshSignalPath();
+    bool syncVolumeFromHardware();
 
 public slots:
     void play();
