@@ -12,10 +12,13 @@ private slots:
     void testPortableLibraryDatabaseAcrossComputers();
     void testOfflineLibraryFolderPreservesData();
     void testMetadataWriteAndDatabasePathRename();
+    void testAsyncPortableSyncAndPathHelpers();
+    void testEnglishTranslationCatalog();
     void testAlbumGroupingWithCollaborations();
     void testPlaylistsAndM3U();
     void testPlayerQueueShuffleAndRepeat();
     void testAudioDspBitPerfectAndEqualizer();
     void testLinuxHardwareProbeParsers();
+    void testWindowsWasapiHelpers();
     void testFfmpegDecoderAndSoXrResampling();
 };

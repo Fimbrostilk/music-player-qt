@@ -2,6 +2,7 @@
 
 #include "core/MetadataReader.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -104,7 +105,7 @@ LyricsData LyricsParser::findForTrack(const QString &audioFilePath) {
     // 3. Embedded lyrics in audio tags (might even be LRC formatted!)
     const QString embedded = MetadataReader::readEmbeddedLyrics(audioFilePath);
     if (!embedded.isEmpty()) {
-        return parseLrcText(embedded, QStringLiteral("Metadatos incrustados"));
+        return parseLrcText(embedded, QCoreApplication::translate("LyricsParser", "Metadatos incrustados"));
     }
 
     return {};

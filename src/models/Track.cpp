@@ -1,5 +1,6 @@
 #include "models/Track.h"
 
+#include <QCoreApplication>
 #include <QFileInfo>
 
 namespace music {
@@ -59,14 +60,14 @@ QString Track::displayArtist() const {
     if (!artist.trimmed().isEmpty()) {
         return artist.trimmed();
     }
-    return QStringLiteral("Artista desconocido");
+    return QCoreApplication::translate("music::Track", "Artista desconocido");
 }
 
 QString Track::displayAlbum() const {
     if (!album.trimmed().isEmpty()) {
         return album.trimmed();
     }
-    return QStringLiteral("Álbum desconocido");
+    return QCoreApplication::translate("music::Track", "Álbum desconocido");
 }
 
 QString Track::formattedDuration() const {

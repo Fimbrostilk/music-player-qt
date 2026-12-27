@@ -5,9 +5,10 @@ Documento de referencia rápida para proporcionar contexto en futuras conversaci
 ## Resumen general
 
 - **Ruta local**: `/home/angel/Programs/music-player-qt`
-- **Repositorio GitHub**: `https://github.com/Fimbrostilk/music-player-qt` (rama `main`, última Release: **`v1.5.0`**)
+- **Repositorio GitHub**: `https://github.com/Fimbrostilk/music-player-qt` (rama `main`, última Release: **`v1.6.0`**)
 - **Lenguaje / Stack**: C++20, CMake ≥ 3.20, Qt 6 (Escritorio: **Qt Widgets**; Android: **Qt Quick / QML**), SQLite (`Qt6::Sql`), TagLib 2, `Qt6::Multimedia`.
 - **Extras en Linux**: `Qt6::DBus` (MPRIS2) y motor audiófilo nativo (`libpipewire-0.3`, `libasound`, `libavformat`, `libavcodec`, `libavutil`, `libswresample` + SoXR).
+- **Extras en Windows**: motor audiófilo nativo WASAPI Compartido/Exclusivo (`ole32`, `avrt`, `uuid`, `ksuser` + FFmpeg/SoXR), fuentes Open Source embebidas (`0xProto Nerd Font` por defecto + íconos Nerd Font en `ThemeIcons`), `FILE_ATTRIBUTE_HIDDEN` en `.music-player-qt.db` y sincronización portable asíncrona no bloqueante.
 - **Entorno de desarrollo**:
   - Sistema: EndeavourOS (KDE Plasma, tema oscuro púrpura), PipeWire 1.6+, FFmpeg 9.x compilado con `--enable-libsoxr`.
   - DACs USB de pruebas: `CX31993 384Khz HIFI AUDIO (hw:0,0)` (hasta 384 kHz, `S16_LE`/`S24_3LE`/`S32_LE`, mixer `PCM`) y `Sound Blaster Play! 3 (hw:2,0)` (hasta 96 kHz, `S16_LE`/`S24_3LE`, mixer `Speaker`).
@@ -29,12 +30,13 @@ Definido en `CMakeLists.txt`.
   - `LyricsParser.h/.cpp`: parser de `.lrc` sincronizados (con `[offset:]` y múltiples marcas de tiempo por línea) y texto plano.
   - `PlayerController.h/.cpp`: cola, shuffle, repeat, volumen/mute, selección de dispositivo y puente transparente entre `LinuxAudioEngine` (cuando `HAVE_LINUX_AUDIO_ENGINE` está definido y el backend no es `QtMultimedia`) y `QMediaPlayer` (Windows, Android y respaldo).
   - `MprisAdaptor.h/.cpp`: integración MPRIS2 (`Qt6::DBus`) para KDE Plasma y pantalla de bloqueo, incluyendo control bidireccional de `Volume` sincronizado con mezclador hardware ALSA y estado de silencio (`muted`), más `xesam:albumArtist`.
-- `src/audio/` (**Motor audiófilo nativo Linux**):
-  - `AudioConfig.h/.cpp`: `AudioEngineSettings` (persistencia `QSettings`), `EqualizerSettings`, `AlsaCardInfo`, `PipeWireSinkInfo`, `SignalPathInfo`.
+- `src/audio/` (**Motor audiófilo nativo unificado Linux + Windows**):
+  - `AudioConfig.h/.cpp`: `AudioEngineSettings` (`PipeWireNative`, `AlsaDirect`, `WasapiShared`, `WasapiExclusive`, `QtMultimedia`), `EqualizerSettings`, `AlsaCardInfo`, `PipeWireSinkInfo`, `WasapiDeviceInfo`, `SignalPathInfo`.
+  - `AudioOutputSink.h`: interfaz común de salida PCM (`PipeWireOutput`, `AlsaDirectOutput`, `WasapiOutput`).
   - `AudioDsp.h/.cpp`: ecualizador gráfico de 10 bandas (`31 Hz–16 kHz`) IIR biquad en `double` (Direct Form II Transposed), 9 preajustes, preamp, ReplayGain, volumen por software, limitador suave por encima de `0.985` y bypass bit-exacto en modo Bit-Perfect.
-  - `LinuxHardwareProbe.h/.cpp`: enumeración de tarjetas ALSA `hw:X,Y`, parsers puros de `/proc/asound/cardX/stream0`, `/proc/asound/cardX/pcmYp/sub0/hw_params` y `pw-metadata clock.allowed-rates`, enumeración y suspensión/reanudación de sinks PipeWire (`pactl`, emparejando primero por propiedad exacta `alsa.card`), y control de mezclador hardware ALSA (`snd_mixer_*`).
-  - `FfmpegDecoder.h/.cpp` *(compilado solo cuando `HAVE_LINUX_AUDIO_ENGINE=1`)*: decodificación directa a `Int32` (Bit-Perfect) o `Float32` (DSP), tags ReplayGain (`Track`/`Album` + `R128` de Opus con protección de picos) y resampling seleccionable (`SoXR VHQ 28-bit` / FFmpeg Alta / Rápida).
-  - `LinuxAudioEngine.h/.cpp` *(compilado solo cuando `HAVE_LINUX_AUDIO_ENGINE=1`)*: hilo dedicado con salidas **PipeWire Nativo** (`PW_KEY_NODE_RATE` dinámico + `PW_KEY_TARGET_OBJECT` para enrutar directo al DAC omitiendo EasyEffects) y **ALSA Directo Exclusivo (`hw:X,Y`)** (`S32_LE`/`S24_3LE`/`S24_LE`/`S16_LE`) con reserva D-Bus FreeDesktop `org.freedesktop.ReserveDevice1.Audio<card>` (`AlsaCardReservation` + respaldo `pactl suspend-sink`) que coordina con WirePlumber/PipeWire para reclamar el DAC al instante y mantener la reserva continua entre cambios de pista/frecuencia sin que sonidos del escritorio (`libcanberra`, etc.) roben el dispositivo; **Gapless** (precarga 5 s antes del final y transición continua muestra-a-muestra), tap de audio para el visualizador y `SignalPathInfo` en vivo.
+  - `LinuxHardwareProbe.h/.cpp` y `LinuxAudioOutputs.h/.cpp`: enumeración ALSA `hw:X,Y`, parsers de `/proc/asound`, PipeWire Nativo (`PW_KEY_NODE_RATE`) y ALSA Directo Exclusivo con reserva `ReserveDevice1` + respaldo `pactl`.
+  - `WindowsHardwareProbe.h/.cpp` y `WindowsWasapiOutput.h/.cpp`: enumeración y sondeo de capacidades exclusivas WASAPI (`44.1–384 kHz`, `S32_LE`/`S24_IN_32`/`S24_3LE`/`S16_LE`), volumen `IAudioEndpointVolume`, monitor hotplug `IMMNotificationClient` y salida WASAPI Compartido / Exclusivo (Event-driven + Pro Audio MMCSS + respaldo Push).
+  - `FfmpegDecoder.h/.cpp` y `NativeAudioEngine.h/.cpp` *(compilados cuando `HAVE_NATIVE_AUDIO_ENGINE=1`)*: decodificación directa a `Int32` (Bit-Perfect) o `Float32` (DSP), ReplayGain, resampling SoXR VHQ 28-bit, Gapless, tap FFT para el visualizador y `SignalPathInfo` en vivo.
 
 ### 2. Interfaz de Escritorio (`src/ui/`)
 
@@ -50,6 +52,7 @@ Definido en `CMakeLists.txt`.
 - `FolderBrowserWidget.h/.cpp`: explorador de carpetas de la biblioteca al estilo Dolphin con barra de migas de pan clicable, historial Atrás/Adelante/Subir/Inicio (atajos `Alt+Izq/Der`, `Retroceso`, `F2`, `F5` y botones del ratón), vistas *Iconos* (con miniaturas de carátulas sobre carpetas), *Compacta* y *Detallada*, renombrado de archivos/carpetas sincronizado con `LibraryDatabase::renameTrackPaths`, creación de subcarpetas, reproducción y edición de metadatos por álbum o archivo.
 - `MetadataEditorDialog.h/.cpp`: editor nativo de metadatos (TagLib 2) con modo individual y modo por lotes/álbum (casillas por campo para preservar valores distintos, autonumeración secuencial `1..N`, cambio/eliminación de carátula incrustada).
 - `MarqueeLabel.h/.cpp`: etiqueta reutilizable de una sola línea compatible con HiDPI y tema KDE (`QPalette`) con desplazamiento marquesina suave, pausa inicial/al pasar el cursor, desvanecimiento gradual (*smoothstep*) en los bordes sin saltos al reiniciar el ciclo y tooltip completo.
+- `AppearanceManager.h/.cpp` y `ThemeIcons.h/.cpp`: personalización de temas populares de KDE Plasma (Sistema nativo, Breeze Dark/Light, Catppuccin Mocha/Latte, Nordic, Dracula, Sweet, Gruvbox Dark, Tokyo Night, Fusion Dark/Light), color de acento con contraste WCAG, tipografía, idioma (Español/English vía `resources/translations/music-player-qt_en.ts`) e íconos HiDPI desde `0xProto Nerd Font` en Windows (en Linux se mantienen nativos de Qt/KDE por defecto).
 - `VisualizerWidget.h/.cpp`: analizador FFT de espectro con picos, forma de onda y modo combinado.
 - `LyricsWidget.h/.cpp`: visor de letras sincronizadas con salto por clic y encabezado con `MarqueeLabel`.
 
@@ -63,8 +66,8 @@ Definido en `CMakeLists.txt`.
 - `tests/test_music_core.h/.cpp`: 14 pruebas (`QtTest`): parser LRC, CRUD SQLite, BD portable multiplataforma (`.music-player-qt.db` entre equipos/rutas distintas con carátulas, favoritos, `play_count` y playlists sin reescanear), protección de datos con carpetas offline/desconectadas, escritura de metadatos/carátulas con TagLib 2 y renombrado de rutas en BD (`renameTrackPaths`), agrupación de álbumes con colaboraciones, playlists/M3U, cola/shuffle/repeat, `AudioDsp` (bypass Bit-Perfect, EQ y limitador), parsers de `/proc/asound` + PipeWire, y `FfmpegDecoder` + resampling SoXR.
 - `.github/workflows/release.yml`: en cada push a `main` o tag `v*` compila y publica:
   - **Linux (`x86_64` AppImage)**: Qt 6.8.3 + motor nativo Linux (PipeWire, ALSA, FFmpeg).
-  - **Windows (`x64` Portable ZIP)**: MSYS2 UCRT64 + `Qt6Multimedia`.
-  - **Android 7.0+ (`arm64-v8a` APK)**: Qt 6.4.3 + NDK r23b + API 24/31 (`QT_ANDROID_VERSION_CODE = 6` en `v1.5.0`).
+  - **Windows (`x64` Portable ZIP)**: MSYS2 UCRT64 + motor nativo WASAPI + FFmpeg/SoXR + `Qt6Multimedia`.
+  - **Android 7.0+ (`arm64-v8a` APK)**: Qt 6.4.3 + NDK r23b + API 24/31 (`QT_ANDROID_VERSION_CODE = 7` en `v1.6.0`).
 
 ## Compilación y pruebas locales
 

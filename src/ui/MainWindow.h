@@ -15,6 +15,7 @@
 #include <QEvent>
 #include <QMainWindow>
 #include <QSystemTrayIcon>
+#include <cstdint>
 
 class QAction;
 class QActionGroup;
@@ -63,6 +64,8 @@ private slots:
     void showAlbumsTableContextMenu(const QPoint &pos);
     void setAlbumViewMode(int mode);
     void setFolderViewMode(int mode);
+    void setLanguagePreference(const QString &langCode);
+    void showAppearanceDialog();
     void refreshCurrentView();
     void refreshPlaylistsSidebar();
 
@@ -147,6 +150,8 @@ private:
     void populateTracksTable(const QList<Track> &tracks);
     void updateCoverLabels(const QString &coverPath);
     void refreshSidebarIcons();
+    void refreshAllThemeIcons();
+    void promptRestartForLanguage();
     QList<Track> selectedTableTracks() const;
     QList<int> selectedTableRows() const;
     void saveSettings();
@@ -173,7 +178,19 @@ private:
     QAction *m_hideScrollBarsAction = nullptr;
     QActionGroup *m_albumViewActionGroup = nullptr;
     QActionGroup *m_folderViewActionGroup = nullptr;
+    QActionGroup *m_languageActionGroup = nullptr;
     QPushButton *m_audioDeviceBtn = nullptr;
+    QPushButton *m_newPlBtn = nullptr;
+    QPushButton *m_addFolderBtn = nullptr;
+    QPushButton *m_rescanBtn = nullptr;
+    QPushButton *m_playAllBtn = nullptr;
+    QPushButton *m_shuffleAllBtn = nullptr;
+    QPushButton *m_queueUpBtn = nullptr;
+    QPushButton *m_queueDownBtn = nullptr;
+    QPushButton *m_queueRmBtn = nullptr;
+    uint64_t m_lyricsRequestId = 0;
+    uint64_t m_coverRequestId = 0;
+    PlayerController::SuspendedMediaState m_pendingRenameMediaState;
 
     // Left sidebar
     QListWidget *m_navList = nullptr;

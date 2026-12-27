@@ -10,7 +10,12 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 namespace music {
 
@@ -33,6 +38,8 @@ public:
     // Portable per-folder library database (.music-player-qt.db inside each library directory)
     static QString portableDatabaseFileName();
     static QString portableDatabasePath(const QString &folderPath);
+    static bool isPathUnderFolder(const QString &filePath, const QString &folderPath);
+    static bool pathsEqual(const QString &pathA, const QString &pathB);
     bool isFolderAccessible(const QString &folderPath) const;
     QStringList accessibleLibraryFolders() const;
     QStringList offlineLibraryFolders() const;
@@ -40,6 +47,8 @@ public:
     bool savePortableDatabase(const QString &folderPath, const QString &coverCacheDir = QString());
     int syncFolderWithPortableDatabase(const QString &folderPath, const QString &coverCacheDir = QString());
     void saveAllAccessiblePortableDatabases(const QString &coverCacheDir = QString());
+    void setAsyncPortableSync(bool enabled);
+    void flushPendingPortableSync();
 
     // Track indexing & queries
     QHash<QString, qint64> indexedTrackTimestamps() const;
@@ -83,16 +92,25 @@ private:
     bool createTables();
     static Track trackFromQuery(const class QSqlQuery &q);
     static QString normalizeFolderPath(const QString &folderPath);
-    static bool isPathUnderFolder(const QString &filePath, const QString &folderPath);
     QString owningLibraryFolder(const QString &filePath) const;
     int trackCountInFolder(const QString &folderPath) const;
     qint64 folderPortableMtime(const QString &folderPath) const;
     void setFolderPortableMtime(const QString &folderPath, qint64 mtimeSecs);
     void updatePortableTrackFlag(const QString &filePath, const QString &column, const QVariant &value);
     void syncPlaylistsToAccessiblePortableDatabases();
+    void enqueuePortableTask(std::function<void()> task);
+    void stopPortableWorker();
 
     QString m_connectionName;
     QString m_dbPath;
+
+    bool m_asyncPortableSync = false;
+    std::mutex m_portableMutex;
+    std::condition_variable m_portableCv;
+    std::deque<std::function<void()>> m_portableQueue;
+    bool m_portableBusy = false;
+    bool m_portableStop = false;
+    std::thread m_portableWorker;
 };
 
 } // namespace music

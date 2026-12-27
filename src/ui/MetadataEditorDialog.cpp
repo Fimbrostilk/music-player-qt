@@ -1,6 +1,7 @@
 #include "ui/MetadataEditorDialog.h"
 
 #include "core/MetadataReader.h"
+#include "ui/ThemeIcons.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -64,8 +65,8 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
     , m_tracks(tracks)
     , m_batchMode(tracks.size() > 1) {
     setWindowTitle(m_batchMode
-                       ? QStringLiteral("Editar metadatos (%1 pistas)").arg(tracks.size())
-                       : QStringLiteral("Editar metadatos"));
+                       ? tr("Editar metadatos (%1 pistas)").arg(tracks.size())
+                       : tr("Editar metadatos"));
     setMinimumWidth(620);
 
     // Find initial cover to preview
@@ -105,8 +106,8 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
         contentLayout->addWidget(infoLbl);
     } else if (m_batchMode) {
         auto *batchLbl = new QLabel(
-            QStringLiteral("<b>Edición por lotes (%1 pistas)</b> — Marca únicamente los campos que desees modificar. "
-                           "Los campos sin marcar conservarán el valor individual de cada archivo.")
+            tr("<b>Edición por lotes (%1 pistas)</b> — Marca únicamente los campos que desees modificar. "
+               "Los campos sin marcar conservarán el valor individual de cada archivo.")
                 .arg(m_tracks.size()),
             content);
         batchLbl->setWordWrap(true);
@@ -135,7 +136,7 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
     bodyRow->setSpacing(12);
 
     // Left column: cover art preview & actions
-    auto *coverGroup = new QGroupBox(QStringLiteral("Carátula"), content);
+    auto *coverGroup = new QGroupBox(tr("Carátula"), content);
     auto *coverLayout = new QVBoxLayout(coverGroup);
     coverLayout->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
     coverLayout->setSpacing(6);
@@ -146,7 +147,7 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
     m_coverPreview->setFrameShape(QFrame::StyledPanel);
     coverLayout->addWidget(m_coverPreview, 0, Qt::AlignHCenter);
 
-    m_coverStatusLbl = new QLabel(QStringLiteral("Sin cambios"), coverGroup);
+    m_coverStatusLbl = new QLabel(tr("Sin cambios"), coverGroup);
     m_coverStatusLbl->setAlignment(Qt::AlignCenter);
     m_coverStatusLbl->setWordWrap(true);
     {
@@ -156,10 +157,10 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
     }
     coverLayout->addWidget(m_coverStatusLbl);
 
-    auto *changeCoverBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("insert-image")),
-                                           QStringLiteral("Cambiar carátula..."), coverGroup);
-    auto *removeCoverBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("edit-delete")),
-                                           QStringLiteral("Quitar incrustada"), coverGroup);
+    auto *changeCoverBtn = new QPushButton(themeIcon(QStringLiteral("insert-image")),
+                                           tr("Cambiar carátula..."), coverGroup);
+    auto *removeCoverBtn = new QPushButton(themeIcon(QStringLiteral("edit-delete")),
+                                           tr("Quitar incrustada"), coverGroup);
     changeCoverBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
     removeCoverBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
     connect(changeCoverBtn, &QPushButton::clicked, this, &MetadataEditorDialog::chooseCoverImage);
@@ -171,7 +172,7 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
     coverGroup->setMinimumWidth(180);
 
     // Right column: tag fields
-    auto *tagsGroup = new QGroupBox(QStringLiteral("Etiquetas"), content);
+    auto *tagsGroup = new QGroupBox(tr("Etiquetas"), content);
     auto *form = new QFormLayout(tagsGroup);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -187,7 +188,7 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
         }
     };
 
-    const QString multiPlaceholder = QStringLiteral("<Varios valores>");
+    const QString multiPlaceholder = tr("<Varios valores>");
 
     m_titleEdit = new QLineEdit(tagsGroup);
     m_artistEdit = new QLineEdit(tagsGroup);
@@ -197,23 +198,23 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
 
     m_yearSpin = new QSpinBox(tagsGroup);
     m_yearSpin->setRange(0, 9999);
-    m_yearSpin->setSpecialValueText(QStringLiteral("Sin año"));
+    m_yearSpin->setSpecialValueText(tr("Sin año"));
 
     m_trackNumSpin = new QSpinBox(tagsGroup);
     m_trackNumSpin->setRange(0, 9999);
-    m_trackNumSpin->setSpecialValueText(QStringLiteral("Sin número"));
+    m_trackNumSpin->setSpecialValueText(tr("Sin número"));
 
-    makeFieldRow(QStringLiteral("Título"), m_titleEdit, &m_chkTitle);
-    makeFieldRow(QStringLiteral("Artista"), m_artistEdit, &m_chkArtist);
-    makeFieldRow(QStringLiteral("Álbum"), m_albumEdit, &m_chkAlbum);
-    makeFieldRow(QStringLiteral("Artista del álbum"), m_albumArtistEdit, &m_chkAlbumArtist);
-    makeFieldRow(QStringLiteral("Género"), m_genreEdit, &m_chkGenre);
-    makeFieldRow(QStringLiteral("Año"), m_yearSpin, &m_chkYear);
-    makeFieldRow(QStringLiteral("N.º de pista"), m_trackNumSpin, &m_chkTrackNum);
+    makeFieldRow(tr("Título"), m_titleEdit, &m_chkTitle);
+    makeFieldRow(tr("Artista"), m_artistEdit, &m_chkArtist);
+    makeFieldRow(tr("Álbum"), m_albumEdit, &m_chkAlbum);
+    makeFieldRow(tr("Artista del álbum"), m_albumArtistEdit, &m_chkAlbumArtist);
+    makeFieldRow(tr("Género"), m_genreEdit, &m_chkGenre);
+    makeFieldRow(tr("Año"), m_yearSpin, &m_chkYear);
+    makeFieldRow(tr("N.º de pista"), m_trackNumSpin, &m_chkTrackNum);
 
     if (m_batchMode) {
         m_chkAutoNumber = new QCheckBox(
-            QStringLiteral("Autonumerar pistas secuencialmente (1..%1)").arg(m_tracks.size()), tagsGroup);
+            tr("Autonumerar pistas secuencialmente (1..%1)").arg(m_tracks.size()), tagsGroup);
         form->addRow(QString(), m_chkAutoNumber);
 
         auto initStringField = [&](QLineEdit *edit, QCheckBox *chk, const std::optional<QString> &common) {
@@ -277,10 +278,10 @@ MetadataEditorDialog::MetadataEditorDialog(const QList<Track> &tracks,
 
     auto *btns = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     if (auto *saveBtn = btns->button(QDialogButtonBox::Save)) {
-        saveBtn->setText(QStringLiteral("Guardar cambios"));
+        saveBtn->setText(tr("Guardar cambios"));
     }
     if (auto *cancelBtn = btns->button(QDialogButtonBox::Cancel)) {
-        cancelBtn->setText(QStringLiteral("Cancelar"));
+        cancelBtn->setText(tr("Cancelar"));
     }
     connect(btns, &QDialogButtonBox::accepted, this, &MetadataEditorDialog::saveAndAccept);
     connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -316,21 +317,21 @@ void MetadataEditorDialog::chooseCoverImage() {
     }
     const QString file = QFileDialog::getOpenFileName(
         this,
-        QStringLiteral("Seleccionar imagen de carátula"),
+        tr("Seleccionar imagen de carátula"),
         startDir,
-        QStringLiteral("Imágenes (*.jpg *.jpeg *.png *.webp *.bmp);;Todos (*)"));
+        tr("Imágenes (*.jpg *.jpeg *.png *.webp *.bmp);;Todos (*)"));
     if (file.isEmpty()) return;
 
     m_replaceCoverPath = file;
     m_removeCover = false;
-    m_coverStatusLbl->setText(QStringLiteral("Nueva: %1").arg(QFileInfo(file).fileName()));
+    m_coverStatusLbl->setText(tr("Nueva: %1").arg(QFileInfo(file).fileName()));
     updateCoverPreview(file);
 }
 
 void MetadataEditorDialog::clearEmbeddedCover() {
     m_replaceCoverPath.clear();
     m_removeCover = true;
-    m_coverStatusLbl->setText(QStringLiteral("Se quitará la carátula incrustada"));
+    m_coverStatusLbl->setText(tr("Se quitará la carátula incrustada"));
     updateCoverPreview(QString());
 }
 
@@ -378,6 +379,9 @@ void MetadataEditorDialog::saveAndAccept() {
     }
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
+    if (m_beforeSaveCb) {
+        m_beforeSaveCb();
+    }
     m_updatedTracks.clear();
     QStringList errors;
 
@@ -400,17 +404,20 @@ void MetadataEditorDialog::saveAndAccept() {
         }
     }
 
+    if (m_afterSaveCb) {
+        m_afterSaveCb();
+    }
     QApplication::restoreOverrideCursor();
 
     if (!errors.isEmpty()) {
         const QString preview = errors.mid(0, 6).join(QLatin1Char('\n')) +
                                 (errors.size() > 6
-                                     ? QStringLiteral("\n... y %1 error(es) más.").arg(errors.size() - 6)
+                                     ? tr("\n... y %1 error(es) más.").arg(errors.size() - 6)
                                      : QString());
         QMessageBox::warning(
             this,
-            QStringLiteral("Errores al guardar metadatos"),
-            QStringLiteral("Se actualizaron %1 de %2 archivo(s).\n\nNo se pudieron guardar:\n%3")
+            tr("Errores al guardar metadatos"),
+            tr("Se actualizaron %1 de %2 archivo(s).\n\nNo se pudieron guardar:\n%3")
                 .arg(m_updatedTracks.size())
                 .arg(m_tracks.size())
                 .arg(preview));

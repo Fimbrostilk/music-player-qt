@@ -6,18 +6,40 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QThread>
 #include <QUuid>
 #include <QVariant>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace music {
 
 namespace {
 inline QString nonNull(const QString &s) {
     return s.isNull() ? QStringLiteral("") : s;
+}
+
+void markFileHiddenOnWindows(const QString &filePath) {
+#ifdef Q_OS_WIN
+    const QString nativePath = QDir::toNativeSeparators(filePath);
+    const wchar_t *wpath = reinterpret_cast<const wchar_t *>(nativePath.utf16());
+    const DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) == 0) {
+        SetFileAttributesW(wpath, attrs | FILE_ATTRIBUTE_HIDDEN);
+    }
+#else
+    Q_UNUSED(filePath);
+#endif
 }
 } // namespace
 
@@ -27,6 +49,7 @@ LibraryDatabase::LibraryDatabase(QObject *parent)
 
 LibraryDatabase::~LibraryDatabase() {
     close();
+    stopPortableWorker();
 }
 
 bool LibraryDatabase::open(const QString &dbFilePath) {
@@ -56,6 +79,7 @@ bool LibraryDatabase::open(const QString &dbFilePath) {
 }
 
 void LibraryDatabase::close() {
+    flushPendingPortableSync();
     if (QSqlDatabase::contains(m_connectionName)) {
         {
             QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
@@ -188,6 +212,16 @@ QString LibraryDatabase::normalizeFolderPath(const QString &folderPath) {
         return QString();
     }
     return QDir::cleanPath(QDir(folderPath).absolutePath());
+}
+
+bool LibraryDatabase::pathsEqual(const QString &pathA, const QString &pathB) {
+    const QString cleanA = QDir::cleanPath(pathA);
+    const QString cleanB = QDir::cleanPath(pathB);
+#ifdef Q_OS_WIN
+    return cleanA.compare(cleanB, Qt::CaseInsensitive) == 0;
+#else
+    return cleanA == cleanB;
+#endif
 }
 
 bool LibraryDatabase::isPathUnderFolder(const QString &filePath, const QString &folderPath) {
@@ -693,6 +727,7 @@ int LibraryDatabase::importPortableDatabase(const QString &folderPath, const QSt
 
 bool LibraryDatabase::savePortableDatabase(const QString &folderPath, const QString &coverCacheDir) {
     Q_UNUSED(coverCacheDir);
+    flushPendingPortableSync();
     const QString cleanFolder = normalizeFolderPath(folderPath);
     if (cleanFolder.isEmpty() || !isOpen()) return false;
 
@@ -971,6 +1006,7 @@ bool LibraryDatabase::savePortableDatabase(const QString &folderPath, const QStr
     QSqlDatabase::removeDatabase(pConnName);
 
     if (savedOk) {
+        markFileHiddenOnWindows(portablePath);
         const qint64 newMtime = QFileInfo(portablePath).lastModified().toSecsSinceEpoch();
         setFolderPortableMtime(cleanFolder, newMtime);
     }
@@ -1006,55 +1042,234 @@ void LibraryDatabase::saveAllAccessiblePortableDatabases(const QString &coverCac
     }
 }
 
+void LibraryDatabase::setAsyncPortableSync(bool enabled) {
+    m_asyncPortableSync = enabled;
+}
+
+void LibraryDatabase::flushPendingPortableSync() {
+    std::unique_lock<std::mutex> lock(m_portableMutex);
+    m_portableCv.wait(lock, [this]() {
+        return m_portableQueue.empty() && !m_portableBusy;
+    });
+}
+
+void LibraryDatabase::stopPortableWorker() {
+    {
+        std::lock_guard<std::mutex> lock(m_portableMutex);
+        m_portableStop = true;
+    }
+    m_portableCv.notify_all();
+    if (m_portableWorker.joinable()) {
+        m_portableWorker.join();
+    }
+}
+
+void LibraryDatabase::enqueuePortableTask(std::function<void()> task) {
+    if (!m_asyncPortableSync) {
+        task();
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_portableMutex);
+        if (!m_portableWorker.joinable()) {
+            m_portableStop = false;
+            m_portableWorker = std::thread([this]() {
+                while (true) {
+                    std::function<void()> job;
+                    {
+                        std::unique_lock<std::mutex> lk(m_portableMutex);
+                        m_portableCv.wait(lk, [this]() {
+                            return m_portableStop || !m_portableQueue.empty();
+                        });
+                        if (m_portableQueue.empty()) {
+                            if (m_portableStop) break;
+                            continue;
+                        }
+                        job = std::move(m_portableQueue.front());
+                        m_portableQueue.pop_front();
+                        m_portableBusy = true;
+                    }
+                    if (job) {
+                        job();
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(m_portableMutex);
+                        m_portableBusy = false;
+                    }
+                    m_portableCv.notify_all();
+                }
+            });
+        }
+        m_portableQueue.push_back(std::move(task));
+    }
+    m_portableCv.notify_one();
+}
+
 void LibraryDatabase::updatePortableTrackFlag(const QString &filePath, const QString &column, const QVariant &value) {
     const QString owner = owningLibraryFolder(filePath);
-    if (owner.isEmpty() || !isFolderAccessible(owner)) {
+    if (owner.isEmpty()) {
         return;
     }
 
     const QString portablePath = portableDatabasePath(owner);
-    if (!QFileInfo::exists(portablePath)) {
-        savePortableDatabase(owner);
-        return;
-    }
-    if (!QFileInfo(portablePath).isWritable()) {
-        return;
-    }
-
     const QString relPath = QDir::cleanPath(QDir(owner).relativeFilePath(filePath));
-    const QString pConnName = QStringLiteral("music_portable_upd_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    bool updated = false;
-    {
-        QSqlDatabase pdb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), pConnName);
-        pdb.setDatabaseName(portablePath);
-        if (pdb.open()) {
-            QSqlQuery pq(pdb);
-            pq.exec(QStringLiteral("PRAGMA journal_mode = DELETE;"));
-            if (column == QStringLiteral("play_count_inc")) {
-                pq.prepare(QStringLiteral("UPDATE tracks SET play_count = play_count + 1 WHERE rel_path = ?"));
-                pq.bindValue(0, nonNull(relPath));
-            } else if (column == QStringLiteral("favorite")) {
-                pq.prepare(QStringLiteral("UPDATE tracks SET favorite = ? WHERE rel_path = ?"));
-                pq.bindValue(0, value.toInt());
-                pq.bindValue(1, nonNull(relPath));
-            }
-            updated = pq.exec() && pq.numRowsAffected() > 0;
-            pdb.close();
-        }
-    }
-    QSqlDatabase::removeDatabase(pConnName);
 
-    if (updated) {
-        setFolderPortableMtime(owner, QFileInfo(portablePath).lastModified().toSecsSinceEpoch());
+    auto runUpdate = [this, owner, portablePath, relPath, column, value]() {
+        const QFileInfo portableFi(portablePath);
+        if (!portableFi.exists() || !portableFi.isFile() || !portableFi.isWritable()) {
+            return;
+        }
+
+        const QString pConnName = QStringLiteral("music_portable_upd_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        bool updated = false;
+        {
+            QSqlDatabase pdb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), pConnName);
+            pdb.setDatabaseName(portablePath);
+            if (pdb.open()) {
+                QSqlQuery pq(pdb);
+                pq.exec(QStringLiteral("PRAGMA journal_mode = DELETE;"));
+                if (column == QStringLiteral("play_count_inc")) {
+                    pq.prepare(QStringLiteral("UPDATE tracks SET play_count = play_count + 1 WHERE rel_path = ?"));
+                    pq.bindValue(0, nonNull(relPath));
+                } else if (column == QStringLiteral("favorite")) {
+                    pq.prepare(QStringLiteral("UPDATE tracks SET favorite = ? WHERE rel_path = ?"));
+                    pq.bindValue(0, value.toInt());
+                    pq.bindValue(1, nonNull(relPath));
+                }
+                updated = pq.exec() && pq.numRowsAffected() > 0;
+                pdb.close();
+            }
+        }
+        QSqlDatabase::removeDatabase(pConnName);
+
+        if (updated) {
+            const qint64 newMtime = QFileInfo(portablePath).lastModified().toSecsSinceEpoch();
+            if (QThread::currentThread() == thread()) {
+                setFolderPortableMtime(owner, newMtime);
+            } else {
+                QMetaObject::invokeMethod(this, [this, owner, newMtime]() {
+                    if (isOpen()) {
+                        setFolderPortableMtime(owner, newMtime);
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+    };
+
+    if (!m_asyncPortableSync) {
+        if (!isFolderAccessible(owner)) {
+            return;
+        }
+        if (!QFileInfo::exists(portablePath)) {
+            savePortableDatabase(owner);
+            return;
+        }
+        runUpdate();
+        return;
     }
+
+    enqueuePortableTask(std::move(runUpdate));
 }
 
 void LibraryDatabase::syncPlaylistsToAccessiblePortableDatabases() {
-    for (const QString &folder : accessibleLibraryFolders()) {
-        if (trackCountInFolder(folder) > 0 || QFileInfo::exists(portableDatabasePath(folder))) {
-            savePortableDatabase(folder);
+    if (!m_asyncPortableSync) {
+        for (const QString &folder : accessibleLibraryFolders()) {
+            if (trackCountInFolder(folder) > 0 || QFileInfo::exists(portableDatabasePath(folder))) {
+                savePortableDatabase(folder);
+            }
         }
+        return;
     }
+
+    // Snapshot playlists on calling thread (fast local SQLite) and write portable DBs in background
+    struct PlaylistSnapshot {
+        QString name;
+        QStringList trackPaths;
+    };
+    QList<PlaylistSnapshot> snaps;
+    for (const auto &pl : playlists()) {
+        PlaylistSnapshot ps;
+        ps.name = pl.name;
+        for (const auto &t : playlistTracks(pl.id)) {
+            ps.trackPaths.append(t.filePath);
+        }
+        snaps.append(std::move(ps));
+    }
+    const QStringList folders = libraryFolders();
+
+    enqueuePortableTask([this, folders, snaps = std::move(snaps)]() {
+        for (const QString &folder : folders) {
+            const QString portablePath = portableDatabasePath(folder);
+            const QFileInfo pfi(portablePath);
+            if (!pfi.exists() || !pfi.isFile() || !pfi.isWritable()) {
+                continue;
+            }
+            const QDir folderDir(folder);
+            const QString pConnName = QStringLiteral("music_portable_pl_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+            bool savedOk = false;
+            {
+                QSqlDatabase pdb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), pConnName);
+                pdb.setDatabaseName(portablePath);
+                if (pdb.open()) {
+                    QSqlQuery pq(pdb);
+                    pq.exec(QStringLiteral("PRAGMA journal_mode = DELETE;"));
+                    pq.exec(QStringLiteral("PRAGMA foreign_keys = ON;"));
+                    if (pdb.transaction()) {
+                        bool txOk = pq.exec(QStringLiteral("DELETE FROM playlist_tracks")) &&
+                                    pq.exec(QStringLiteral("DELETE FROM playlists"));
+                        if (txOk) {
+                            QSqlQuery insPl(pdb);
+                            insPl.prepare(QStringLiteral("INSERT INTO playlists(name) VALUES(?)"));
+                            QSqlQuery insPt(pdb);
+                            insPt.prepare(QStringLiteral(
+                                "INSERT INTO playlist_tracks(playlist_id, track_rel_path, position) VALUES(?, ?, ?)"));
+                            for (const auto &pl : snaps) {
+                                QStringList rels;
+                                for (const QString &fp : pl.trackPaths) {
+                                    if (isPathUnderFolder(fp, folder)) {
+                                        rels.append(QDir::cleanPath(folderDir.relativeFilePath(fp)));
+                                    }
+                                }
+                                if (rels.isEmpty()) continue;
+                                insPl.bindValue(0, nonNull(pl.name));
+                                if (!insPl.exec()) {
+                                    txOk = false;
+                                    break;
+                                }
+                                const qint64 pid = insPl.lastInsertId().toLongLong();
+                                for (int pos = 0; pos < rels.size(); ++pos) {
+                                    insPt.bindValue(0, pid);
+                                    insPt.bindValue(1, nonNull(rels[pos]));
+                                    insPt.bindValue(2, pos);
+                                    if (!insPt.exec()) {
+                                        txOk = false;
+                                        break;
+                                    }
+                                }
+                                if (!txOk) break;
+                            }
+                        }
+                        if (txOk) {
+                            savedOk = pdb.commit();
+                        } else {
+                            pdb.rollback();
+                        }
+                    }
+                    pdb.close();
+                }
+            }
+            QSqlDatabase::removeDatabase(pConnName);
+            if (savedOk) {
+                const qint64 newMtime = QFileInfo(portablePath).lastModified().toSecsSinceEpoch();
+                QMetaObject::invokeMethod(this, [this, folder, newMtime]() {
+                    if (isOpen()) {
+                        setFolderPortableMtime(folder, newMtime);
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+    });
 }
 
 QHash<QString, qint64> LibraryDatabase::indexedTrackTimestamps() const {
@@ -1193,7 +1408,7 @@ int LibraryDatabase::renameTrackPaths(const QString &oldPath, const QString &new
             QString updatedCp = cp;
             bool changed = false;
 
-            if (fp == cleanOld) {
+            if (pathsEqual(fp, cleanOld)) {
                 updatedFp = cleanNew;
                 changed = true;
             } else if (isPathUnderFolder(fp, cleanOld)) {
@@ -1202,7 +1417,7 @@ int LibraryDatabase::renameTrackPaths(const QString &oldPath, const QString &new
             }
 
             if (!cp.isEmpty()) {
-                if (cp == cleanOld) {
+                if (pathsEqual(cp, cleanOld)) {
                     updatedCp = cleanNew;
                     changed = true;
                 } else if (isPathUnderFolder(cp, cleanOld)) {

@@ -2,12 +2,15 @@
 
 #include "audio/AudioDsp.h"
 #include "audio/LinuxHardwareProbe.h"
+#include "audio/WindowsHardwareProbe.h"
 #include "core/LyricsParser.h"
 #include "core/MetadataReader.h"
+#include "ui/AppearanceManager.h"
 #include "ui/FolderBrowserWidget.h"
 #include "ui/LyricsWidget.h"
 #include "ui/MarqueeLabel.h"
 #include "ui/MetadataEditorDialog.h"
+#include "ui/ThemeIcons.h"
 #include "ui/VisualizerWidget.h"
 
 #include <QAction>
@@ -16,14 +19,19 @@
 #include <QAudioFormat>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QFontDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -31,6 +39,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
+#include <QImage>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -38,9 +47,12 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
+#include <QPixmapCache>
+#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScreen>
@@ -59,6 +71,7 @@
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
 
@@ -97,55 +110,6 @@ private:
     qint64 m_sortValue = 0;
 };
 
-QIcon themeIcon(const QString &name, QStyle::StandardPixmap fallback = QStyle::SP_CustomBase) {
-    QIcon icon = QIcon::fromTheme(name);
-    if (icon.isNull() && fallback != QStyle::SP_CustomBase) {
-        icon = QApplication::style()->standardIcon(fallback);
-    }
-    return icon;
-}
-
-QPixmap tintPixmap(const QPixmap &src, const QColor &color) {
-    if (src.isNull()) return src;
-    QPixmap dst(src.size());
-    dst.setDevicePixelRatio(src.devicePixelRatio());
-    dst.fill(Qt::transparent);
-    QPainter p(&dst);
-    p.drawPixmap(0, 0, src);
-    p.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    p.fillRect(dst.rect(), color);
-    p.end();
-    return dst;
-}
-
-// Builds a dual-mode QIcon so monochrome/symbolic sidebar icons automatically contrast
-// against both normal backgrounds (QPalette::Text) and selected highlights (QPalette::HighlightedText).
-QIcon adaptiveSidebarIcon(const QString &themeName,
-                          const QPalette &pal,
-                          QStyle::StandardPixmap fallback = QStyle::SP_CustomBase) {
-    QIcon base = QIcon::fromTheme(themeName + QStringLiteral("-symbolic"));
-    if (base.isNull()) {
-        base = themeIcon(themeName, fallback);
-    }
-    if (base.isNull()) {
-        return base;
-    }
-
-    const QColor normalColor = pal.color(QPalette::Active, QPalette::Text);
-    const QColor selectedColor = pal.color(QPalette::Active, QPalette::HighlightedText);
-
-    QIcon adapted;
-    for (int sz : {16, 22, 32}) {
-        const QPixmap pm = base.pixmap(QSize(sz, sz));
-        if (pm.isNull()) continue;
-        adapted.addPixmap(tintPixmap(pm, normalColor), QIcon::Normal, QIcon::Off);
-        adapted.addPixmap(tintPixmap(pm, normalColor), QIcon::Active, QIcon::Off);
-        adapted.addPixmap(tintPixmap(pm, selectedColor), QIcon::Selected, QIcon::Off);
-        adapted.addPixmap(tintPixmap(pm, selectedColor), QIcon::Selected, QIcon::On);
-    }
-    return adapted.isNull() ? base : adapted;
-}
-
 QString formatSampleRateKHz(int hz) {
     if (hz <= 0) return QStringLiteral("-");
     return QStringLiteral("%1 kHz").arg(QString::number(hz / 1000.0, 'f', (hz % 1000 == 0) ? 0 : 1));
@@ -153,9 +117,23 @@ QString formatSampleRateKHz(int hz) {
 
 QString formatChannelsLabel(int channels) {
     if (channels <= 0) return QStringLiteral("-");
-    if (channels == 1) return QStringLiteral("1 canal (Mono)");
-    if (channels == 2) return QStringLiteral("2 canales (Estéreo)");
-    return QStringLiteral("%1 canales").arg(channels);
+    if (channels == 1) return QCoreApplication::translate("music::MainWindow", "1 canal (Mono)");
+    if (channels == 2) return QCoreApplication::translate("music::MainWindow", "2 canales (Estéreo)");
+    return QCoreApplication::translate("music::MainWindow", "%1 canales").arg(channels);
+}
+
+QString localizeArtistGroup(const QString &artist) {
+    if (artist == QStringLiteral("Artista desconocido")) {
+        return QCoreApplication::translate("music::Track", "Artista desconocido");
+    }
+    return artist;
+}
+
+QString localizeAlbumGroup(const QString &album) {
+    if (album == QStringLiteral("Álbum desconocido")) {
+        return QCoreApplication::translate("music::Track", "Álbum desconocido");
+    }
+    return album;
 }
 
 QPixmap loadCoverPixmap(const QString &path, const QSize &size) {
@@ -186,6 +164,7 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1220, 780);
 
     m_db->open();
+    m_db->setAsyncPortableSync(true);
 
     setupMenus();
     setupUi();
@@ -221,7 +200,15 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &PlayerController::signalPathChanged,
             this, [this](const SignalPathInfo &) { updateAudioDeviceInfo(); });
     connect(m_player, &PlayerController::playbackError, this, [this](const QString &err) {
-        statusBar()->showMessage(QStringLiteral("Error de reproducción: %1").arg(err), 5000);
+        statusBar()->showMessage(tr("Error de reproducción: %1").arg(err), 5000);
+    });
+    connect(m_player, &PlayerController::mediaLoadingChanged, this, [this](bool loading) {
+        const QString loadingMsg = tr("Cargando pista...");
+        if (loading) {
+            statusBar()->showMessage(loadingMsg);
+        } else if (statusBar()->currentMessage() == loadingMsg) {
+            statusBar()->clearMessage();
+        }
     });
 
 #ifdef HAVE_MPRIS
@@ -297,7 +284,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 void MainWindow::changeEvent(QEvent *event) {
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
-        refreshSidebarIcons();
+        refreshAllThemeIcons();
     }
 }
 
@@ -352,55 +339,55 @@ void MainWindow::openPaths(const QStringList &paths) {
 
     if (!tracks.isEmpty()) {
         m_player->setQueueAndPlay(tracks, 0);
-        statusBar()->showMessage(QStringLiteral("Reproduciendo %1 pista(s).").arg(tracks.size()), 3500);
+        statusBar()->showMessage(tr("Reproduciendo %1 pista(s).").arg(tracks.size()), 3500);
     }
 }
 
 void MainWindow::setupMenus() {
-    auto *fileMenu = menuBar()->addMenu(QStringLiteral("&Archivo"));
+    auto *fileMenu = menuBar()->addMenu(tr("&Archivo"));
     fileMenu->addAction(themeIcon(QStringLiteral("document-open"), QStyle::SP_DialogOpenButton),
-                        QStringLiteral("Abrir archivos de audio..."), QKeySequence::Open,
+                        tr("Abrir archivos de audio..."), QKeySequence::Open,
                         this, &MainWindow::openAudioFiles);
     fileMenu->addAction(themeIcon(QStringLiteral("folder-new"), QStyle::SP_DirOpenIcon),
-                        QStringLiteral("Añadir carpeta a la biblioteca..."),
+                        tr("Añadir carpeta a la biblioteca..."),
                         QKeySequence(QStringLiteral("Ctrl+Shift+O")),
                         this, &MainWindow::addMusicFolder);
     fileMenu->addAction(themeIcon(QStringLiteral("configure")),
-                        QStringLiteral("Carpetas de biblioteca..."),
+                        tr("Carpetas de biblioteca..."),
                         this, &MainWindow::manageLibraryFolders);
     fileMenu->addAction(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload),
-                        QStringLiteral("Reescanear biblioteca"), QKeySequence(Qt::Key_F5),
+                        tr("Reescanear biblioteca"), QKeySequence(Qt::Key_F5),
                         this, &MainWindow::rescanLibrary);
     fileMenu->addSeparator();
-    fileMenu->addAction(QStringLiteral("Importar playlist M3U..."), this, &MainWindow::importM3UPlaylist);
-    fileMenu->addAction(QStringLiteral("Exportar vista/playlist actual a M3U..."), this, &MainWindow::exportCurrentM3U);
+    fileMenu->addAction(tr("Importar playlist M3U..."), this, &MainWindow::importM3UPlaylist);
+    fileMenu->addAction(tr("Exportar vista/playlist actual a M3U..."), this, &MainWindow::exportCurrentM3U);
     fileMenu->addSeparator();
     fileMenu->addAction(themeIcon(QStringLiteral("application-exit"), QStyle::SP_DialogCloseButton),
-                        QStringLiteral("&Salir"), QKeySequence::Quit, this, &QWidget::close);
+                        tr("&Salir"), QKeySequence::Quit, this, &QWidget::close);
 
-    auto *playMenu = menuBar()->addMenu(QStringLiteral("&Reproducción"));
+    auto *playMenu = menuBar()->addMenu(tr("&Reproducción"));
     playMenu->addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                        QStringLiteral("Reproducir / Pausar"), this, [this]() { m_player->togglePlayPause(); });
+                        tr("Reproducir / Pausar"), this, [this]() { m_player->togglePlayPause(); });
     playMenu->addAction(themeIcon(QStringLiteral("media-skip-backward"), QStyle::SP_MediaSkipBackward),
-                        QStringLiteral("Anterior"), QKeySequence(QStringLiteral("Ctrl+Left")),
+                        tr("Anterior"), QKeySequence(QStringLiteral("Ctrl+Left")),
                         m_player, &PlayerController::previous);
     playMenu->addAction(themeIcon(QStringLiteral("media-skip-forward"), QStyle::SP_MediaSkipForward),
-                        QStringLiteral("Siguiente"), QKeySequence(QStringLiteral("Ctrl+Right")),
+                        tr("Siguiente"), QKeySequence(QStringLiteral("Ctrl+Right")),
                         m_player, &PlayerController::next);
     playMenu->addAction(themeIcon(QStringLiteral("media-playback-stop"), QStyle::SP_MediaStop),
-                        QStringLiteral("Detener"), m_player, &PlayerController::stop);
+                        tr("Detener"), m_player, &PlayerController::stop);
     playMenu->addSeparator();
-    playMenu->addAction(QStringLiteral("Alternar aleatorio"), this, [this]() {
+    playMenu->addAction(tr("Alternar aleatorio"), this, [this]() {
         m_player->setShuffle(!m_player->isShuffle());
     });
-    playMenu->addAction(QStringLiteral("Cambiar modo repetición"), m_player, &PlayerController::cycleRepeatMode);
+    playMenu->addAction(tr("Cambiar modo repetición"), m_player, &PlayerController::cycleRepeatMode);
     playMenu->addSeparator();
     playMenu->addAction(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
-                        QStringLiteral("Motor de audio, DAC y Ecualizador..."),
+                        tr("Motor de audio, DAC y Ecualizador..."),
                         this, &MainWindow::showAudioDeviceDialog);
 
-    auto *viewMenu = menuBar()->addMenu(QStringLiteral("&Ver"));
-    auto *albumViewMenu = viewMenu->addMenu(QStringLiteral("Vista de álbumes"));
+    auto *viewMenu = menuBar()->addMenu(tr("&Ver"));
+    auto *albumViewMenu = viewMenu->addMenu(tr("Vista de álbumes"));
     m_albumViewActionGroup = new QActionGroup(this);
     m_albumViewActionGroup->setExclusive(true);
 
@@ -413,12 +400,12 @@ void MainWindow::setupMenus() {
             setAlbumViewMode(static_cast<int>(mode));
         });
     };
-    addAlbumViewAct(QStringLiteral("Iconos"), QStringLiteral("view-list-icons"), AlbumViewMode::Icons);
-    addAlbumViewAct(QStringLiteral("Compacta"), QStringLiteral("view-list-text"), AlbumViewMode::Compact);
-    addAlbumViewAct(QStringLiteral("Detallada"), QStringLiteral("view-list-details"), AlbumViewMode::Details);
+    addAlbumViewAct(tr("Iconos"), QStringLiteral("view-list-icons"), AlbumViewMode::Icons);
+    addAlbumViewAct(tr("Compacta"), QStringLiteral("view-list-text"), AlbumViewMode::Compact);
+    addAlbumViewAct(tr("Detallada"), QStringLiteral("view-list-details"), AlbumViewMode::Details);
     m_albumViewActionGroup->actions().first()->setChecked(true);
 
-    auto *folderViewMenu = viewMenu->addMenu(QStringLiteral("Vista de carpetas"));
+    auto *folderViewMenu = viewMenu->addMenu(tr("Vista de carpetas"));
     m_folderViewActionGroup = new QActionGroup(this);
     m_folderViewActionGroup->setExclusive(true);
 
@@ -431,19 +418,44 @@ void MainWindow::setupMenus() {
             setFolderViewMode(static_cast<int>(mode));
         });
     };
-    addFolderViewAct(QStringLiteral("Iconos"), QStringLiteral("view-list-icons"), FolderBrowserWidget::ViewMode::Icons);
-    addFolderViewAct(QStringLiteral("Compacta"), QStringLiteral("view-list-text"), FolderBrowserWidget::ViewMode::Compact);
-    addFolderViewAct(QStringLiteral("Detallada"), QStringLiteral("view-list-details"), FolderBrowserWidget::ViewMode::Details);
+    addFolderViewAct(tr("Iconos"), QStringLiteral("view-list-icons"), FolderBrowserWidget::ViewMode::Icons);
+    addFolderViewAct(tr("Compacta"), QStringLiteral("view-list-text"), FolderBrowserWidget::ViewMode::Compact);
+    addFolderViewAct(tr("Detallada"), QStringLiteral("view-list-details"), FolderBrowserWidget::ViewMode::Details);
     m_folderViewActionGroup->actions().first()->setChecked(true);
 
     viewMenu->addSeparator();
-    m_hideScrollBarsAction = viewMenu->addAction(QStringLiteral("Ocultar barras de desplazamiento"));
+    m_hideScrollBarsAction = viewMenu->addAction(tr("Ocultar barras de desplazamiento"));
     m_hideScrollBarsAction->setCheckable(true);
     connect(m_hideScrollBarsAction, &QAction::toggled, this, &MainWindow::setScrollBarsHidden);
 
-    auto *helpMenu = menuBar()->addMenu(QStringLiteral("A&yuda"));
+    viewMenu->addAction(themeIcon(QStringLiteral("configure")),
+                        tr("Apariencia..."), this, &MainWindow::showAppearanceDialog);
+
+    auto *langMenu = viewMenu->addMenu(tr("Idioma / Language"));
+    m_languageActionGroup = new QActionGroup(this);
+    m_languageActionGroup->setExclusive(true);
+    const QString currentLang = AppearanceSettings::load().language;
+    const QList<QPair<QString, QString>> langOpts = {
+        {tr("Automático (Sistema)"), QStringLiteral("auto")},
+        {QStringLiteral("Español"), QStringLiteral("es")},
+        {QStringLiteral("English"), QStringLiteral("en")}
+    };
+    for (const auto &opt : langOpts) {
+        auto *act = langMenu->addAction(opt.first);
+        act->setCheckable(true);
+        act->setData(opt.second);
+        if (opt.second == currentLang) {
+            act->setChecked(true);
+        }
+        m_languageActionGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, code = opt.second]() {
+            setLanguagePreference(code);
+        });
+    }
+
+    auto *helpMenu = menuBar()->addMenu(tr("A&yuda"));
     helpMenu->addAction(themeIcon(QStringLiteral("help-about"), QStyle::SP_MessageBoxInformation),
-                        QStringLiteral("Acerca de Music Player Qt"), this, &MainWindow::showAboutDialog);
+                        tr("Acerca de Music Player Qt"), this, &MainWindow::showAboutDialog);
 }
 
 void MainWindow::setupTrayIcon() {
@@ -453,33 +465,33 @@ void MainWindow::setupTrayIcon() {
     m_trayIcon->setToolTip(QStringLiteral("Music Player Qt"));
 
     auto *trayMenu = new QMenu(this);
-    trayMenu->addAction(QStringLiteral("Mostrar ventana"), this, [this]() {
+    trayMenu->addAction(tr("Mostrar ventana"), this, [this]() {
         showNormal();
         raise();
         activateWindow();
     });
     trayMenu->addSeparator();
     trayMenu->addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                        QStringLiteral("Reproducir / Pausar"), m_player, &PlayerController::togglePlayPause);
+                        tr("Reproducir / Pausar"), m_player, &PlayerController::togglePlayPause);
     trayMenu->addAction(themeIcon(QStringLiteral("media-skip-backward"), QStyle::SP_MediaSkipBackward),
-                        QStringLiteral("Anterior"), m_player, &PlayerController::previous);
+                        tr("Anterior"), m_player, &PlayerController::previous);
     trayMenu->addAction(themeIcon(QStringLiteral("media-skip-forward"), QStyle::SP_MediaSkipForward),
-                        QStringLiteral("Siguiente"), m_player, &PlayerController::next);
+                        tr("Siguiente"), m_player, &PlayerController::next);
     trayMenu->addSeparator();
     trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-high"), QStyle::SP_MediaVolume),
-                        QStringLiteral("Subir volumen (+5%)"), this, [this]() {
+                        tr("Subir volumen (+5%)"), this, [this]() {
         m_player->setVolume(m_player->volume() + 0.05f);
     });
     trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-low"), QStyle::SP_MediaVolume),
-                        QStringLiteral("Bajar volumen (-5%)"), this, [this]() {
+                        tr("Bajar volumen (-5%)"), this, [this]() {
         m_player->setVolume(m_player->volume() - 0.05f);
     });
     trayMenu->addAction(themeIcon(QStringLiteral("audio-volume-muted"), QStyle::SP_MediaVolumeMuted),
-                        QStringLiteral("Silenciar / Activar sonido"), this, [this]() {
+                        tr("Silenciar / Activar sonido"), this, [this]() {
         m_player->setMuted(!m_player->isMuted());
     });
     trayMenu->addSeparator();
-    trayMenu->addAction(QStringLiteral("Salir"), this, &QWidget::close);
+    trayMenu->addAction(tr("Salir"), this, &QWidget::close);
 
     m_trayIcon->setContextMenu(trayMenu);
     connect(m_trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
@@ -517,7 +529,7 @@ void MainWindow::setupUi() {
     setCentralWidget(central);
 
     m_audioDeviceBtn = new QPushButton(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
-                                       QStringLiteral("Audio: ..."), this);
+                                       tr("Audio: ..."), this);
     m_audioDeviceBtn->setFlat(true);
     m_audioDeviceBtn->setCursor(Qt::PointingHandCursor);
     connect(m_audioDeviceBtn, &QPushButton::clicked, this, &MainWindow::showAudioDeviceDialog);
@@ -526,11 +538,11 @@ void MainWindow::setupUi() {
 #ifdef HAVE_MPRIS
     statusBar()->showMessage(
         m_mpris->isRegistered()
-            ? QStringLiteral("Listo • MPRIS2 activo (integrado con KDE)")
-            : QStringLiteral("Listo"),
+            ? tr("Listo • MPRIS2 activo (integrado con KDE)")
+            : tr("Listo"),
         4000);
 #else
-    statusBar()->showMessage(QStringLiteral("Listo"), 4000);
+    statusBar()->showMessage(tr("Listo"), 4000);
 #endif
 }
 
@@ -541,7 +553,7 @@ QWidget *MainWindow::createLeftSidebar() {
     layout->setContentsMargins(2, 2, 2, 2);
     layout->setSpacing(6);
 
-    auto *libTitle = new QLabel(QStringLiteral("BIBLIOTECA"), panel);
+    auto *libTitle = new QLabel(tr("BIBLIOTECA"), panel);
     {
         QFont f = libTitle->font();
         f.setBold(true);
@@ -559,30 +571,31 @@ QWidget *MainWindow::createLeftSidebar() {
         item->setData(Qt::UserRole, static_cast<int>(mode));
         item->setData(Qt::UserRole + 2, iconName);
     };
-    addNav(QStringLiteral("Todas las canciones"), QStringLiteral("folder-music"), ViewMode::AllTracks);
-    addNav(QStringLiteral("Artistas"), QStringLiteral("view-media-artist"), ViewMode::Artists);
-    addNav(QStringLiteral("Álbumes"), QStringLiteral("media-optical-audio"), ViewMode::Albums);
-    addNav(QStringLiteral("Favoritos"), QStringLiteral("emblem-favorite"), ViewMode::Favorites);
-    addNav(QStringLiteral("Carpetas"), QStringLiteral("folder"), ViewMode::Folders);
+    addNav(tr("Todas las canciones"), QStringLiteral("folder-music"), ViewMode::AllTracks);
+    addNav(tr("Artistas"), QStringLiteral("view-media-artist"), ViewMode::Artists);
+    addNav(tr("Álbumes"), QStringLiteral("media-optical-audio"), ViewMode::Albums);
+    addNav(tr("Favoritos"), QStringLiteral("emblem-favorite"), ViewMode::Favorites);
+    addNav(tr("Carpetas"), QStringLiteral("folder"), ViewMode::Folders);
     m_navList->setCurrentRow(0);
     connect(m_navList, &QListWidget::currentRowChanged, this, &MainWindow::onNavSelectionChanged);
     layout->addWidget(m_navList);
 
     // Playlists header + add button
     auto *plHeader = new QHBoxLayout();
-    auto *plTitle = new QLabel(QStringLiteral("PLAYLISTS"), panel);
+    auto *plTitle = new QLabel(tr("PLAYLISTS"), panel);
     {
         QFont f = plTitle->font();
         f.setBold(true);
         f.setPointSize(std::max(8, f.pointSize() - 1));
         plTitle->setFont(f);
     }
-    auto *newPlBtn = new QPushButton(themeIcon(QStringLiteral("list-add")), QString(), panel);
-    newPlBtn->setToolTip(QStringLiteral("Nueva playlist"));
-    newPlBtn->setFixedSize(26, 26);
-    connect(newPlBtn, &QPushButton::clicked, this, &MainWindow::createNewPlaylist);
+    const QIcon addPlIcon = themeIcon(QStringLiteral("list-add"));
+    m_newPlBtn = new QPushButton(addPlIcon, addPlIcon.isNull() ? QStringLiteral("+") : QString(), panel);
+    m_newPlBtn->setToolTip(tr("Nueva playlist"));
+    m_newPlBtn->setFixedSize(26, 26);
+    connect(m_newPlBtn, &QPushButton::clicked, this, &MainWindow::createNewPlaylist);
     plHeader->addWidget(plTitle, 1);
-    plHeader->addWidget(newPlBtn);
+    plHeader->addWidget(m_newPlBtn);
     layout->addLayout(plHeader);
 
     m_playlistList = new QListWidget(panel);
@@ -592,14 +605,14 @@ QWidget *MainWindow::createLeftSidebar() {
     layout->addWidget(m_playlistList, 1);
 
     // Folder actions
-    auto *addFolderBtn = new QPushButton(themeIcon(QStringLiteral("folder-new"), QStyle::SP_DirOpenIcon),
-                                         QStringLiteral("Añadir carpeta..."), panel);
-    auto *rescanBtn = new QPushButton(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload),
-                                      QStringLiteral("Reescanear"), panel);
-    connect(addFolderBtn, &QPushButton::clicked, this, &MainWindow::addMusicFolder);
-    connect(rescanBtn, &QPushButton::clicked, this, &MainWindow::rescanLibrary);
-    layout->addWidget(addFolderBtn);
-    layout->addWidget(rescanBtn);
+    m_addFolderBtn = new QPushButton(themeIcon(QStringLiteral("folder-new"), QStyle::SP_DirOpenIcon),
+                                     tr("Añadir carpeta..."), panel);
+    m_rescanBtn = new QPushButton(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload),
+                                  tr("Reescanear"), panel);
+    connect(m_addFolderBtn, &QPushButton::clicked, this, &MainWindow::addMusicFolder);
+    connect(m_rescanBtn, &QPushButton::clicked, this, &MainWindow::rescanLibrary);
+    layout->addWidget(m_addFolderBtn);
+    layout->addWidget(m_rescanBtn);
 
     m_scanLabel = new QLabel(panel);
     m_scanLabel->setWordWrap(true);
@@ -622,7 +635,7 @@ QWidget *MainWindow::createCenterPane() {
 
     // Header + search + quick play actions
     auto *topRow = new QHBoxLayout();
-    m_viewHeaderLabel = new QLabel(QStringLiteral("Todas las canciones"), pane);
+    m_viewHeaderLabel = new QLabel(tr("Todas las canciones"), pane);
     {
         QFont f = m_viewHeaderLabel->font();
         f.setPointSize(f.pointSize() + 3);
@@ -650,9 +663,9 @@ QWidget *MainWindow::createCenterPane() {
         return btn;
     };
 
-    m_albumIconsBtn = makeModeBtn(QStringLiteral("view-list-icons"), QStringLiteral("Vista de iconos (cuadrícula)"), AlbumViewMode::Icons);
-    m_albumCompactBtn = makeModeBtn(QStringLiteral("view-list-text"), QStringLiteral("Vista compacta"), AlbumViewMode::Compact);
-    m_albumDetailsBtn = makeModeBtn(QStringLiteral("view-list-details"), QStringLiteral("Vista detallada (una línea por álbum)"), AlbumViewMode::Details);
+    m_albumIconsBtn = makeModeBtn(QStringLiteral("view-list-icons"), tr("Vista de iconos (cuadrícula)"), AlbumViewMode::Icons);
+    m_albumCompactBtn = makeModeBtn(QStringLiteral("view-list-text"), tr("Vista compacta"), AlbumViewMode::Compact);
+    m_albumDetailsBtn = makeModeBtn(QStringLiteral("view-list-details"), tr("Vista detallada (una línea por álbum)"), AlbumViewMode::Details);
     m_albumIconsBtn->setChecked(true);
 
     auto *albModeGroup = new QButtonGroup(m_albumViewBar);
@@ -667,24 +680,24 @@ QWidget *MainWindow::createCenterPane() {
     m_albumViewBar->hide();
 
     m_searchEdit = new QLineEdit(pane);
-    m_searchEdit->setPlaceholderText(QStringLiteral("Buscar canción, artista o álbum... (Ctrl+F)"));
+    m_searchEdit->setPlaceholderText(tr("Buscar canción, artista o álbum... (Ctrl+F)"));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setMaximumWidth(320);
 
-    auto *playAllBtn = new QPushButton(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                                       QStringLiteral("Reproducir"), pane);
-    auto *shuffleAllBtn = new QPushButton(themeIcon(QStringLiteral("media-playlist-shuffle")),
-                                          QStringLiteral("Aleatorio"), pane);
+    m_playAllBtn = new QPushButton(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
+                                   tr("Reproducir"), pane);
+    m_shuffleAllBtn = new QPushButton(themeIcon(QStringLiteral("media-playlist-shuffle")),
+                                      tr("Aleatorio"), pane);
 
     connect(m_searchEdit, &QLineEdit::textChanged, this, &MainWindow::refreshCurrentView);
-    connect(playAllBtn, &QPushButton::clicked, this, [this]() { playAllVisible(false); });
-    connect(shuffleAllBtn, &QPushButton::clicked, this, [this]() { playAllVisible(true); });
+    connect(m_playAllBtn, &QPushButton::clicked, this, [this]() { playAllVisible(false); });
+    connect(m_shuffleAllBtn, &QPushButton::clicked, this, [this]() { playAllVisible(true); });
 
     topRow->addWidget(m_viewHeaderLabel, 1);
     topRow->addWidget(m_albumViewBar);
     topRow->addWidget(m_searchEdit);
-    topRow->addWidget(playAllBtn);
-    topRow->addWidget(shuffleAllBtn);
+    topRow->addWidget(m_playAllBtn);
+    topRow->addWidget(m_shuffleAllBtn);
     layout->addLayout(topRow);
 
     // Splitter with optional Artist/Album browser on top and Tracks table below
@@ -709,8 +722,8 @@ QWidget *MainWindow::createCenterPane() {
 
     m_albumsTable = new QTableWidget(0, 5, m_groupStack);
     m_albumsTable->setHorizontalHeaderLabels({
-        QStringLiteral("Álbum"), QStringLiteral("Artista"), QStringLiteral("Año"),
-        QStringLiteral("Pistas"), QStringLiteral("Duración")
+        tr("Álbum"), tr("Artista"), tr("Año"),
+        tr("Pistas"), tr("Duración")
     });
     m_albumsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_albumsTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -739,8 +752,8 @@ QWidget *MainWindow::createCenterPane() {
 
     m_tracksTable = new QTableWidget(0, 7, m_centerSplitter);
     m_tracksTable->setHorizontalHeaderLabels({
-        QStringLiteral("♥"), QStringLiteral("#"), QStringLiteral("Título"),
-        QStringLiteral("Artista"), QStringLiteral("Álbum"), QStringLiteral("Duración"), QStringLiteral("Formato")
+        QStringLiteral("♥"), QStringLiteral("#"), tr("Título"),
+        tr("Artista"), tr("Álbum"), tr("Duración"), tr("Formato")
     });
     m_tracksTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tracksTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -773,17 +786,27 @@ QWidget *MainWindow::createCenterPane() {
     connect(m_folderBrowser, &FolderBrowserWidget::enqueueTracksRequested,
             this, [this](const QList<Track> &tracks) {
         m_player->enqueueTracks(tracks);
-        statusBar()->showMessage(QStringLiteral("Añadidas %1 pista(s) a la cola.").arg(tracks.size()), 3000);
+        statusBar()->showMessage(tr("Añadidas %1 pista(s) a la cola.").arg(tracks.size()), 3000);
     });
     connect(m_folderBrowser, &FolderBrowserWidget::enqueueNextRequested,
             this, [this](const Track &track) {
         m_player->enqueueNext(track);
-        statusBar()->showMessage(QStringLiteral("Se reproducirá a continuación: %1").arg(track.displayTitle()), 3000);
+        statusBar()->showMessage(tr("Se reproducirá a continuación: %1").arg(track.displayTitle()), 3000);
     });
     connect(m_folderBrowser, &FolderBrowserWidget::editMetadataRequested,
             this, &MainWindow::editTracksMetadata);
     connect(m_folderBrowser, &FolderBrowserWidget::pathRenamed,
             this, &MainWindow::onFolderPathRenamed);
+    m_folderBrowser->setBeforePathRenameCallback([this](const QString &oldPath) {
+        m_pendingRenameMediaState = m_player->suspendMediaForFileOperation({oldPath});
+    });
+    m_folderBrowser->setAfterPathRenameCallback([this](const QString &oldPath, const QString &newPath, bool success) {
+        if (success) {
+            m_player->updateRenamedPaths(oldPath, newPath);
+        }
+        m_player->resumeMediaAfterFileOperation(m_pendingRenameMediaState);
+        m_pendingRenameMediaState = {};
+    });
     connect(m_folderBrowser, &FolderBrowserWidget::viewModeChanged,
             this, [this](int mode) {
         if (!m_folderViewActionGroup) return;
@@ -821,7 +844,7 @@ QWidget *MainWindow::createRightPanel() {
     m_bigCoverLabel->setFrameShape(QFrame::StyledPanel);
     npLayout->addWidget(m_bigCoverLabel, 0, Qt::AlignHCenter);
 
-    m_npTitleLabel = new MarqueeLabel(QStringLiteral("Nada reproduciéndose"), npPage);
+    m_npTitleLabel = new MarqueeLabel(tr("Nada reproduciéndose"), npPage);
     m_npTitleLabel->setAlignment(Qt::AlignCenter);
     {
         QFont f = m_npTitleLabel->font();
@@ -845,9 +868,9 @@ QWidget *MainWindow::createRightPanel() {
     connect(m_npFavBtn, &QPushButton::clicked, this, &MainWindow::toggleCurrentTrackFavorite);
 
     m_npAudioOutBtn = new QPushButton(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
-                                      QStringLiteral("Salida"), npPage);
+                                      tr("Salida"), npPage);
     m_npAudioOutBtn->setCursor(Qt::PointingHandCursor);
-    m_npAudioOutBtn->setToolTip(QStringLiteral("Abrir Motor de audio, DAC y Ecualizador"));
+    m_npAudioOutBtn->setToolTip(tr("Abrir Motor de audio, DAC y Ecualizador"));
     connect(m_npAudioOutBtn, &QPushButton::clicked, this, &MainWindow::showAudioDeviceDialog);
 
     auto *npActionRow = new QHBoxLayout();
@@ -867,7 +890,7 @@ QWidget *MainWindow::createRightPanel() {
     npLayout->addStretch();
     npLayout->addWidget(m_visualizer);
 
-    m_rightTabs->addTab(npPage, QStringLiteral("Ahora suena"));
+    m_rightTabs->addTab(npPage, tr("Ahora suena"));
 
     // Tab 2: Playback Queue
     auto *queuePage = new QWidget(m_rightTabs);
@@ -876,19 +899,19 @@ QWidget *MainWindow::createRightPanel() {
     qLayout->setSpacing(6);
 
     auto *qBtnRow = new QHBoxLayout();
-    auto *upBtn = new QPushButton(themeIcon(QStringLiteral("go-up"), QStyle::SP_ArrowUp), QString(), queuePage);
-    upBtn->setToolTip(QStringLiteral("Subir en la cola"));
-    auto *downBtn = new QPushButton(themeIcon(QStringLiteral("go-down"), QStyle::SP_ArrowDown), QString(), queuePage);
-    downBtn->setToolTip(QStringLiteral("Bajar en la cola"));
-    auto *rmBtn = new QPushButton(themeIcon(QStringLiteral("list-remove"), QStyle::SP_TrashIcon), QString(), queuePage);
-    rmBtn->setToolTip(QStringLiteral("Quitar de la cola"));
-    auto *saveBtn = new QPushButton(QStringLiteral("Guardar"), queuePage);
-    saveBtn->setToolTip(QStringLiteral("Guardar cola como playlist"));
-    auto *clearBtn = new QPushButton(QStringLiteral("Limpiar"), queuePage);
+    m_queueUpBtn = new QPushButton(themeIcon(QStringLiteral("go-up"), QStyle::SP_ArrowUp), QString(), queuePage);
+    m_queueUpBtn->setToolTip(tr("Subir en la cola"));
+    m_queueDownBtn = new QPushButton(themeIcon(QStringLiteral("go-down"), QStyle::SP_ArrowDown), QString(), queuePage);
+    m_queueDownBtn->setToolTip(tr("Bajar en la cola"));
+    m_queueRmBtn = new QPushButton(themeIcon(QStringLiteral("list-remove"), QStyle::SP_TrashIcon), QString(), queuePage);
+    m_queueRmBtn->setToolTip(tr("Quitar de la cola"));
+    auto *saveBtn = new QPushButton(tr("Guardar"), queuePage);
+    saveBtn->setToolTip(tr("Guardar cola como playlist"));
+    auto *clearBtn = new QPushButton(tr("Limpiar"), queuePage);
 
-    qBtnRow->addWidget(upBtn);
-    qBtnRow->addWidget(downBtn);
-    qBtnRow->addWidget(rmBtn);
+    qBtnRow->addWidget(m_queueUpBtn);
+    qBtnRow->addWidget(m_queueDownBtn);
+    qBtnRow->addWidget(m_queueRmBtn);
     qBtnRow->addStretch();
     qBtnRow->addWidget(saveBtn);
     qBtnRow->addWidget(clearBtn);
@@ -901,19 +924,19 @@ QWidget *MainWindow::createRightPanel() {
     });
     qLayout->addWidget(m_queueList, 1);
 
-    connect(upBtn, &QPushButton::clicked, this, &MainWindow::moveQueueItemUp);
-    connect(downBtn, &QPushButton::clicked, this, &MainWindow::moveQueueItemDown);
-    connect(rmBtn, &QPushButton::clicked, this, &MainWindow::removeSelectedQueueItem);
+    connect(m_queueUpBtn, &QPushButton::clicked, this, &MainWindow::moveQueueItemUp);
+    connect(m_queueDownBtn, &QPushButton::clicked, this, &MainWindow::moveQueueItemDown);
+    connect(m_queueRmBtn, &QPushButton::clicked, this, &MainWindow::removeSelectedQueueItem);
     connect(saveBtn, &QPushButton::clicked, this, &MainWindow::saveQueueAsPlaylist);
     connect(clearBtn, &QPushButton::clicked, m_player, &PlayerController::clearQueue);
 
-    m_rightTabs->addTab(queuePage, QStringLiteral("Cola (0)"));
+    m_rightTabs->addTab(queuePage, tr("Cola (0)"));
 
     // Tab 3: Lyrics
     m_lyricsWidget = new LyricsWidget(m_rightTabs);
     connect(m_lyricsWidget, &LyricsWidget::seekRequested, m_player, &PlayerController::seek);
     connect(m_lyricsWidget, &LyricsWidget::loadCustomLrcRequested, this, &MainWindow::loadCustomLrcFile);
-    m_rightTabs->addTab(m_lyricsWidget, QStringLiteral("Letras"));
+    m_rightTabs->addTab(m_lyricsWidget, tr("Letras"));
 
     return m_rightTabs;
 }
@@ -937,7 +960,7 @@ QWidget *MainWindow::createBottomPlayerBar() {
 
     auto *metaCol = new QVBoxLayout();
     metaCol->setSpacing(2);
-    m_miniTitleLabel = new MarqueeLabel(QStringLiteral("Sin reproducción"), bar);
+    m_miniTitleLabel = new MarqueeLabel(tr("Sin reproducción"), bar);
     m_miniTitleLabel->setFixedWidth(210);
     {
         QFont f = m_miniTitleLabel->font();
@@ -963,29 +986,29 @@ QWidget *MainWindow::createBottomPlayerBar() {
     ctrlRow->setSpacing(8);
     ctrlRow->addStretch();
 
-    m_shuffleBtn = new QPushButton(themeIcon(QStringLiteral("media-playlist-shuffle")), QStringLiteral("🔀"), bar);
-    if (!QIcon::fromTheme(QStringLiteral("media-playlist-shuffle")).isNull()) m_shuffleBtn->setText(QString());
+    const QIcon shuffleIcon = themeIcon(QStringLiteral("media-playlist-shuffle"));
+    m_shuffleBtn = new QPushButton(shuffleIcon, shuffleIcon.isNull() ? QStringLiteral("🔀") : QString(), bar);
     m_shuffleBtn->setCheckable(true);
     m_shuffleBtn->setFixedSize(32, 32);
-    m_shuffleBtn->setToolTip(QStringLiteral("Aleatorio"));
+    m_shuffleBtn->setToolTip(tr("Aleatorio"));
 
     m_prevBtn = new QPushButton(themeIcon(QStringLiteral("media-skip-backward"), QStyle::SP_MediaSkipBackward), QString(), bar);
     m_prevBtn->setFixedSize(34, 34);
-    m_prevBtn->setToolTip(QStringLiteral("Anterior"));
+    m_prevBtn->setToolTip(tr("Anterior"));
 
     m_playPauseBtn = new QPushButton(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay), QString(), bar);
     m_playPauseBtn->setFixedSize(42, 36);
-    m_playPauseBtn->setToolTip(QStringLiteral("Reproducir / Pausar (Espacio)"));
+    m_playPauseBtn->setToolTip(tr("Reproducir / Pausar (Espacio)"));
 
     m_nextBtn = new QPushButton(themeIcon(QStringLiteral("media-skip-forward"), QStyle::SP_MediaSkipForward), QString(), bar);
     m_nextBtn->setFixedSize(34, 34);
-    m_nextBtn->setToolTip(QStringLiteral("Siguiente"));
+    m_nextBtn->setToolTip(tr("Siguiente"));
 
-    m_repeatBtn = new QPushButton(themeIcon(QStringLiteral("media-playlist-repeat")), QStringLiteral("🔁"), bar);
-    if (!QIcon::fromTheme(QStringLiteral("media-playlist-repeat")).isNull()) m_repeatBtn->setText(QString());
+    const QIcon repeatIcon = themeIcon(QStringLiteral("media-playlist-repeat"));
+    m_repeatBtn = new QPushButton(repeatIcon, repeatIcon.isNull() ? QStringLiteral("🔁") : QString(), bar);
     m_repeatBtn->setCheckable(true);
     m_repeatBtn->setFixedSize(32, 32);
-    m_repeatBtn->setToolTip(QStringLiteral("Repetición: Desactivada"));
+    m_repeatBtn->setToolTip(tr("Repetición: Desactivada"));
 
     ctrlRow->addWidget(m_shuffleBtn);
     ctrlRow->addWidget(m_prevBtn);
@@ -1021,17 +1044,17 @@ QWidget *MainWindow::createBottomPlayerBar() {
     m_barFavBtn = new QPushButton(QStringLiteral("♡"), bar);
     m_barFavBtn->setFixedSize(32, 32);
     m_barFavBtn->setEnabled(false);
-    m_barFavBtn->setToolTip(QStringLiteral("Marcar como favorito"));
+    m_barFavBtn->setToolTip(tr("Marcar como favorito"));
 
     m_muteBtn = new QPushButton(themeIcon(QStringLiteral("audio-volume-high"), QStyle::SP_MediaVolume), QString(), bar);
     m_muteBtn->setFixedSize(32, 32);
-    m_muteBtn->setToolTip(QStringLiteral("Silenciar"));
+    m_muteBtn->setToolTip(tr("Silenciar"));
 
     m_volumeSlider = new QSlider(Qt::Horizontal, bar);
     m_volumeSlider->setRange(0, 100);
     m_volumeSlider->setValue(80);
     m_volumeSlider->setFixedWidth(105);
-    m_volumeSlider->setToolTip(QStringLiteral("Volumen"));
+    m_volumeSlider->setToolTip(tr("Volumen"));
 
     rightBox->addWidget(m_barFavBtn);
     rightBox->addWidget(m_muteBtn);
@@ -1166,6 +1189,333 @@ void MainWindow::setFolderViewMode(int mode) {
     }
 }
 
+void MainWindow::setLanguagePreference(const QString &langCode) {
+    AppearanceSettings cfg = AppearanceSettings::load();
+    const QString prevEffective = AppearanceManager::resolveEffectiveLanguage(cfg.language);
+    cfg.language = langCode;
+    cfg.save();
+
+    if (m_languageActionGroup) {
+        for (auto *act : m_languageActionGroup->actions()) {
+            if (act->data().toString() == langCode) {
+                act->setChecked(true);
+                break;
+            }
+        }
+    }
+
+    const QString newEffective = AppearanceManager::resolveEffectiveLanguage(cfg.language);
+    if (prevEffective != newEffective) {
+        promptRestartForLanguage();
+    }
+}
+
+void MainWindow::promptRestartForLanguage() {
+    const auto res = QMessageBox::question(
+        this,
+        tr("Cambiar idioma"),
+        tr("El cambio de idioma se aplicará al reiniciar Music Player Qt.\n¿Deseas reiniciar la aplicación ahora?"),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes);
+    if (res == QMessageBox::Yes) {
+        saveSettings();
+        m_scanner->cancel();
+        m_player->stop();
+        m_db->close();
+        QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                QCoreApplication::arguments().mid(1));
+        QCoreApplication::quit();
+    }
+}
+
+void MainWindow::showAppearanceDialog() {
+    const AppearanceSettings originalCfg = AppearanceSettings::load();
+    const bool originalHideScroll = m_hideScrollBars;
+    AppearanceSettings workingCfg = originalCfg;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Apariencia e idioma"));
+    dlg.setMinimumWidth(520);
+
+    auto *rootLayout = new QVBoxLayout(&dlg);
+    rootLayout->setSpacing(10);
+
+    // -------------------------------------------------------------------------
+    // 1. Theme & Accent Color
+    // -------------------------------------------------------------------------
+    auto *themeGroup = new QGroupBox(tr("Tema y color de acento"), &dlg);
+    auto *themeForm = new QFormLayout(themeGroup);
+    themeForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    themeForm->setVerticalSpacing(10);
+
+    auto *themeCombo = new QComboBox(themeGroup);
+    auto makeThemeSwatchIcon = [](const QColor &bg, const QColor &accent) -> QIcon {
+        QPixmap pm(16, 16);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor(128, 128, 128, 150), 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(QRectF(0.5, 0.5, 15.0, 15.0), 3.5, 3.5);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(QRectF(8.0, 8.0, 6.5, 6.5));
+        return QIcon(pm);
+    };
+    for (const auto &preset : AppearanceManager::themePresets()) {
+        themeCombo->addItem(makeThemeSwatchIcon(preset.previewBg, preset.previewAccent),
+                            preset.name,
+                            static_cast<int>(preset.mode));
+    }
+    themeCombo->setCurrentIndex(std::max(0, themeCombo->findData(static_cast<int>(workingCfg.themeMode))));
+    themeForm->addRow(tr("Estilo / Tema:"), themeCombo);
+
+    auto *accentContainer = new QWidget(themeGroup);
+    auto *accentVBox = new QVBoxLayout(accentContainer);
+    accentVBox->setContentsMargins(0, 0, 0, 0);
+    accentVBox->setSpacing(6);
+
+    auto *swatchRow = new QHBoxLayout();
+    swatchRow->setSpacing(6);
+
+    auto *systemAccentBtn = new QPushButton(tr("Predeterminado"), accentContainer);
+    systemAccentBtn->setCheckable(true);
+    swatchRow->addWidget(systemAccentBtn);
+
+    struct SwatchEntry {
+        QPushButton *btn;
+        QColor color;
+    };
+    QList<SwatchEntry> swatches;
+    for (const auto &preset : AppearanceManager::accentPresets()) {
+        auto *btn = new QPushButton(accentContainer);
+        btn->setFixedSize(26, 26);
+        btn->setToolTip(preset.name);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(
+            QStringLiteral("QPushButton { background-color: %1; border: 2px solid palette(mid); border-radius: 5px; }"
+                           "QPushButton:hover { border: 2px solid palette(text); }")
+                .arg(preset.color.name(QColor::HexRgb)));
+        swatchRow->addWidget(btn);
+        swatches.append({btn, preset.color});
+    }
+
+    auto *customAccentBtn = new QPushButton(tr("Personalizado..."), accentContainer);
+    swatchRow->addWidget(customAccentBtn);
+    swatchRow->addStretch();
+    accentVBox->addLayout(swatchRow);
+
+    auto *accentStatusRow = new QHBoxLayout();
+    auto *accentPreviewSwatch = new QLabel(accentContainer);
+    accentPreviewSwatch->setFixedSize(18, 18);
+    auto *accentStatusLbl = new QLabel(accentContainer);
+    accentStatusRow->addWidget(accentPreviewSwatch);
+    accentStatusRow->addWidget(accentStatusLbl, 1);
+    accentVBox->addLayout(accentStatusRow);
+
+    themeForm->addRow(tr("Color de acento:"), accentContainer);
+    rootLayout->addWidget(themeGroup);
+
+    // -------------------------------------------------------------------------
+    // 2. Interface Font
+    // -------------------------------------------------------------------------
+    auto *fontGroup = new QGroupBox(tr("Tipografía de la interfaz"), &dlg);
+    auto *fontForm = new QFormLayout(fontGroup);
+    fontForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    auto *fontRow = new QHBoxLayout();
+    auto *fontCombo = new QComboBox(fontGroup);
+#ifdef Q_OS_WIN
+    fontCombo->addItem(tr("0xProto Nerd Font (predeterminada)"), QStringLiteral("0xProto Nerd Font"));
+    fontCombo->addItem(QStringLiteral("JetBrains Mono"), QStringLiteral("JetBrains Mono"));
+    fontCombo->addItem(QStringLiteral("Fira Code"), QStringLiteral("Fira Code"));
+    fontCombo->addItem(QStringLiteral("IBM Plex Mono"), QStringLiteral("IBM Plex Mono"));
+    fontCombo->addItem(tr("Sistema (Windows)"), QString());
+#else
+    fontCombo->addItem(tr("Sistema (nativo de Qt / KDE)"), QString());
+#endif
+
+    auto ensureFontInCombo = [&](const QString &fam) {
+        if (!fam.isEmpty() && fontCombo->findData(fam) < 0) {
+            fontCombo->addItem(fam, fam);
+        }
+        const int idx = fontCombo->findData(fam);
+        if (idx >= 0) {
+            fontCombo->setCurrentIndex(idx);
+        }
+    };
+    ensureFontInCombo(workingCfg.fontFamily);
+
+    auto *pickFontBtn = new QPushButton(tr("Elegir fuente..."), fontGroup);
+    fontRow->addWidget(fontCombo, 1);
+    fontRow->addWidget(pickFontBtn);
+    fontForm->addRow(tr("Fuente:"), fontRow);
+
+    auto *fontSizeSpin = new QDoubleSpinBox(fontGroup);
+    fontSizeSpin->setRange(7.5, 16.0);
+    fontSizeSpin->setSingleStep(0.5);
+    fontSizeSpin->setDecimals(1);
+    fontSizeSpin->setSpecialValueText(tr("Predeterminado"));
+    fontSizeSpin->setSuffix(QStringLiteral(" pt"));
+    fontSizeSpin->setValue(workingCfg.fontPointSize > 0.0 ? workingCfg.fontPointSize : 7.5);
+    fontForm->addRow(tr("Tamaño:"), fontSizeSpin);
+    rootLayout->addWidget(fontGroup);
+
+    // -------------------------------------------------------------------------
+    // 3. Language & Visual Options
+    // -------------------------------------------------------------------------
+    auto *miscGroup = new QGroupBox(tr("Idioma y opciones visuales"), &dlg);
+    auto *miscForm = new QFormLayout(miscGroup);
+    miscForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    auto *langCombo = new QComboBox(miscGroup);
+    langCombo->addItem(tr("Automático (Sistema)"), QStringLiteral("auto"));
+    langCombo->addItem(QStringLiteral("Español"), QStringLiteral("es"));
+    langCombo->addItem(QStringLiteral("English"), QStringLiteral("en"));
+    langCombo->setCurrentIndex(std::max(0, langCombo->findData(workingCfg.language)));
+    miscForm->addRow(tr("Idioma / Language:"), langCombo);
+
+    auto *hideScrollCheck = new QCheckBox(tr("Ocultar barras de desplazamiento"), miscGroup);
+    hideScrollCheck->setChecked(m_hideScrollBars);
+    miscForm->addRow(QString(), hideScrollCheck);
+
+    auto *noteLbl = new QLabel(
+        tr("En Linux se mantiene el tema, acento y tipografía nativos de Qt/KDE por defecto salvo que los personalices aquí."),
+        miscGroup);
+    noteLbl->setWordWrap(true);
+    {
+        QFont f = noteLbl->font();
+        f.setPointSize(std::max(8, f.pointSize() - 1));
+        noteLbl->setFont(f);
+    }
+    miscForm->addRow(noteLbl);
+    rootLayout->addWidget(miscGroup);
+
+    // -------------------------------------------------------------------------
+    // Dialog buttons
+    // -------------------------------------------------------------------------
+    auto *btnRow = new QHBoxLayout();
+    auto *resetBtn = new QPushButton(tr("Restablecer predeterminados"), &dlg);
+    auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    if (auto *okB = box->button(QDialogButtonBox::Ok)) okB->setText(tr("Aceptar"));
+    if (auto *canB = box->button(QDialogButtonBox::Cancel)) canB->setText(tr("Cancelar"));
+    btnRow->addWidget(resetBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(box);
+    rootLayout->addLayout(btnRow);
+
+    bool updatingUi = false;
+    auto updateAccentPreview = [&]() {
+        systemAccentBtn->setChecked(!workingCfg.accentColor.isValid());
+        if (workingCfg.accentColor.isValid()) {
+            const QString hex = workingCfg.accentColor.name(QColor::HexRgb);
+            accentPreviewSwatch->setStyleSheet(
+                QStringLiteral("background-color: %1; border: 1px solid palette(mid); border-radius: 3px;").arg(hex));
+            accentPreviewSwatch->show();
+            accentStatusLbl->setText(tr("Personalizado (%1)").arg(hex.toUpper()));
+        } else {
+            accentPreviewSwatch->hide();
+            accentStatusLbl->setText(workingCfg.themeMode == ThemeMode::System
+                                         ? tr("Predeterminado del sistema")
+                                         : tr("Predeterminado del tema"));
+        }
+    };
+
+    auto applyLivePreview = [&]() {
+        if (updatingUi) return;
+        workingCfg.themeMode = static_cast<ThemeMode>(themeCombo->currentData().toInt());
+        workingCfg.fontFamily = fontCombo->currentData().toString();
+        workingCfg.fontPointSize = (fontSizeSpin->value() <= 7.51) ? 0.0 : fontSizeSpin->value();
+        workingCfg.language = langCombo->currentData().toString();
+        AppearanceManager::apply(workingCfg);
+        setScrollBarsHidden(hideScrollCheck->isChecked());
+        refreshAllThemeIcons();
+        updateAccentPreview();
+    };
+
+    updateAccentPreview();
+
+    connect(themeCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applyLivePreview(); });
+    connect(fontCombo, &QComboBox::currentIndexChanged, &dlg, [&](int) { applyLivePreview(); });
+    connect(fontSizeSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), &dlg, [&](double) { applyLivePreview(); });
+    connect(hideScrollCheck, &QCheckBox::toggled, &dlg, [&](bool) { applyLivePreview(); });
+
+    connect(systemAccentBtn, &QPushButton::clicked, &dlg, [&]() {
+        workingCfg.accentColor = QColor();
+        applyLivePreview();
+    });
+    for (const auto &sw : swatches) {
+        connect(sw.btn, &QPushButton::clicked, &dlg, [&, col = sw.color]() {
+            workingCfg.accentColor = col;
+            applyLivePreview();
+        });
+    }
+    connect(customAccentBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QColor start = workingCfg.accentColor.isValid()
+                                 ? workingCfg.accentColor
+                                 : palette().color(QPalette::Highlight);
+        const QColor chosen = QColorDialog::getColor(start, &dlg, tr("Elegir color de acento"));
+        if (chosen.isValid()) {
+            workingCfg.accentColor = chosen;
+            applyLivePreview();
+        }
+    });
+    connect(pickFontBtn, &QPushButton::clicked, &dlg, [&]() {
+        bool ok = false;
+        const QFont initial = workingCfg.fontFamily.isEmpty()
+                                  ? AppearanceManager::nativeFont()
+                                  : QFont(workingCfg.fontFamily,
+                                          workingCfg.fontPointSize > 0.0 ? qRound(workingCfg.fontPointSize) : 10);
+        const QFont chosen = QFontDialog::getFont(&ok, initial, &dlg, tr("Elegir fuente de interfaz"));
+        if (ok) {
+            updatingUi = true;
+            workingCfg.fontFamily = chosen.family();
+            workingCfg.fontPointSize = chosen.pointSizeF() > 0.0 ? chosen.pointSizeF() : 10.0;
+            ensureFontInCombo(workingCfg.fontFamily);
+            fontSizeSpin->setValue(std::clamp(workingCfg.fontPointSize, 7.5, 16.0));
+            updatingUi = false;
+            applyLivePreview();
+        }
+    });
+    connect(resetBtn, &QPushButton::clicked, &dlg, [&]() {
+        updatingUi = true;
+        workingCfg = AppearanceSettings::defaults();
+        themeCombo->setCurrentIndex(themeCombo->findData(static_cast<int>(workingCfg.themeMode)));
+        ensureFontInCombo(workingCfg.fontFamily);
+        fontSizeSpin->setValue(workingCfg.fontPointSize > 0.0 ? workingCfg.fontPointSize : 7.5);
+        langCombo->setCurrentIndex(std::max(0, langCombo->findData(workingCfg.language)));
+        hideScrollCheck->setChecked(false);
+        updatingUi = false;
+        applyLivePreview();
+    });
+
+    connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        workingCfg.language = langCombo->currentData().toString();
+        workingCfg.save();
+        if (m_languageActionGroup) {
+            for (auto *act : m_languageActionGroup->actions()) {
+                if (act->data().toString() == workingCfg.language) {
+                    act->setChecked(true);
+                    break;
+                }
+            }
+        }
+        const QString prevLang = AppearanceManager::resolveEffectiveLanguage(originalCfg.language);
+        const QString newLang = AppearanceManager::resolveEffectiveLanguage(workingCfg.language);
+        if (prevLang != newLang) {
+            promptRestartForLanguage();
+        }
+    } else {
+        // Revert live preview cleanly
+        AppearanceManager::apply(originalCfg);
+        setScrollBarsHidden(originalHideScroll);
+        refreshAllThemeIcons();
+    }
+}
+
 void MainWindow::showGroupListContextMenu(const QPoint &pos) {
     auto *item = m_groupList->itemAt(pos);
     if (!item) return;
@@ -1178,21 +1528,21 @@ void MainWindow::showGroupListContextMenu(const QPoint &pos) {
 
         QMenu menu(this);
         menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                       QStringLiteral("Reproducir álbum"), this, [this, albumTracks]() {
+                       tr("Reproducir álbum"), this, [this, albumTracks]() {
             m_player->setQueueAndPlay(albumTracks, 0);
         });
-        menu.addAction(QStringLiteral("Añadir álbum a la cola"), this, [this, albumTracks]() {
+        menu.addAction(tr("Añadir álbum a la cola"), this, [this, albumTracks]() {
             m_player->enqueueTracks(albumTracks);
         });
         menu.addSeparator();
         menu.addAction(themeIcon(QStringLiteral("document-edit")),
-                       QStringLiteral("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
+                       tr("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
                        this, [this, albumTracks]() {
             editTracksMetadata(albumTracks);
         });
         const QString albumDir = QFileInfo(albumTracks.first().filePath).absolutePath();
         menu.addAction(themeIcon(QStringLiteral("folder"), QStyle::SP_DirIcon),
-                       QStringLiteral("Ver en Carpetas"), this, [this, albumDir]() {
+                       tr("Ver en Carpetas"), this, [this, albumDir]() {
             for (int i = 0; i < m_navList->count(); ++i) {
                 if (static_cast<ViewMode>(m_navList->item(i)->data(Qt::UserRole).toInt()) == ViewMode::Folders) {
                     m_navList->setCurrentRow(i);
@@ -1204,7 +1554,7 @@ void MainWindow::showGroupListContextMenu(const QPoint &pos) {
             }
         });
         menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
-                       QStringLiteral("Abrir carpeta del álbum"), this, [albumDir]() {
+                       tr("Abrir carpeta del álbum"), this, [albumDir]() {
             QDesktopServices::openUrl(QUrl::fromLocalFile(albumDir));
         });
         menu.exec(m_groupList->viewport()->mapToGlobal(pos));
@@ -1216,15 +1566,15 @@ void MainWindow::showGroupListContextMenu(const QPoint &pos) {
 
         QMenu menu(this);
         menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                       QStringLiteral("Reproducir artista"), this, [this, artistTracks]() {
+                       tr("Reproducir artista"), this, [this, artistTracks]() {
             m_player->setQueueAndPlay(artistTracks, 0);
         });
-        menu.addAction(QStringLiteral("Añadir a la cola"), this, [this, artistTracks]() {
+        menu.addAction(tr("Añadir a la cola"), this, [this, artistTracks]() {
             m_player->enqueueTracks(artistTracks);
         });
         menu.addSeparator();
         menu.addAction(themeIcon(QStringLiteral("document-edit")),
-                       QStringLiteral("Editar metadatos (%1 pistas)...").arg(artistTracks.size()),
+                       tr("Editar metadatos (%1 pistas)...").arg(artistTracks.size()),
                        this, [this, artistTracks]() {
             editTracksMetadata(artistTracks);
         });
@@ -1247,21 +1597,21 @@ void MainWindow::showAlbumsTableContextMenu(const QPoint &pos) {
 
     QMenu menu(this);
     menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                   QStringLiteral("Reproducir álbum"), this, [this, albumTracks]() {
+                   tr("Reproducir álbum"), this, [this, albumTracks]() {
         m_player->setQueueAndPlay(albumTracks, 0);
     });
-    menu.addAction(QStringLiteral("Añadir álbum a la cola"), this, [this, albumTracks]() {
+    menu.addAction(tr("Añadir álbum a la cola"), this, [this, albumTracks]() {
         m_player->enqueueTracks(albumTracks);
     });
     menu.addSeparator();
     menu.addAction(themeIcon(QStringLiteral("document-edit")),
-                   QStringLiteral("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
+                   tr("Editar metadatos del álbum (%1 pistas)...").arg(albumTracks.size()),
                    this, [this, albumTracks]() {
         editTracksMetadata(albumTracks);
     });
     const QString albumDir = QFileInfo(albumTracks.first().filePath).absolutePath();
     menu.addAction(themeIcon(QStringLiteral("folder"), QStyle::SP_DirIcon),
-                   QStringLiteral("Ver en Carpetas"), this, [this, albumDir]() {
+                   tr("Ver en Carpetas"), this, [this, albumDir]() {
         for (int i = 0; i < m_navList->count(); ++i) {
             if (static_cast<ViewMode>(m_navList->item(i)->data(Qt::UserRole).toInt()) == ViewMode::Folders) {
                 m_navList->setCurrentRow(i);
@@ -1273,7 +1623,7 @@ void MainWindow::showAlbumsTableContextMenu(const QPoint &pos) {
         }
     });
     menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
-                   QStringLiteral("Abrir carpeta del álbum"), this, [albumDir]() {
+                   tr("Abrir carpeta del álbum"), this, [albumDir]() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(albumDir));
     });
     menu.exec(m_albumsTable->viewport()->mapToGlobal(pos));
@@ -1318,6 +1668,44 @@ void MainWindow::refreshSidebarIcons() {
     }
 }
 
+void MainWindow::refreshAllThemeIcons() {
+    refreshSidebarIcons();
+    const QPalette pal = palette();
+    if (m_audioDeviceBtn) m_audioDeviceBtn->setIcon(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume, &pal));
+    if (m_npAudioOutBtn) m_npAudioOutBtn->setIcon(themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume, &pal));
+    if (m_newPlBtn) {
+        const QIcon ic = themeIcon(QStringLiteral("list-add"), QStyle::SP_CustomBase, &pal);
+        m_newPlBtn->setIcon(ic);
+        m_newPlBtn->setText(ic.isNull() ? QStringLiteral("+") : QString());
+    }
+    if (m_addFolderBtn) m_addFolderBtn->setIcon(themeIcon(QStringLiteral("folder-new"), QStyle::SP_DirOpenIcon, &pal));
+    if (m_rescanBtn) m_rescanBtn->setIcon(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload, &pal));
+    if (m_albumIconsBtn) m_albumIconsBtn->setIcon(themeIcon(QStringLiteral("view-list-icons"), QStyle::SP_FileDialogListView, &pal));
+    if (m_albumCompactBtn) m_albumCompactBtn->setIcon(themeIcon(QStringLiteral("view-list-text"), QStyle::SP_FileDialogListView, &pal));
+    if (m_albumDetailsBtn) m_albumDetailsBtn->setIcon(themeIcon(QStringLiteral("view-list-details"), QStyle::SP_FileDialogListView, &pal));
+    if (m_playAllBtn) m_playAllBtn->setIcon(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay, &pal));
+    if (m_shuffleAllBtn) m_shuffleAllBtn->setIcon(themeIcon(QStringLiteral("media-playlist-shuffle"), QStyle::SP_CustomBase, &pal));
+    if (m_queueUpBtn) m_queueUpBtn->setIcon(themeIcon(QStringLiteral("go-up"), QStyle::SP_ArrowUp, &pal));
+    if (m_queueDownBtn) m_queueDownBtn->setIcon(themeIcon(QStringLiteral("go-down"), QStyle::SP_ArrowDown, &pal));
+    if (m_queueRmBtn) m_queueRmBtn->setIcon(themeIcon(QStringLiteral("list-remove"), QStyle::SP_TrashIcon, &pal));
+    if (m_shuffleBtn) {
+        const QIcon ic = themeIcon(QStringLiteral("media-playlist-shuffle"), QStyle::SP_CustomBase, &pal);
+        m_shuffleBtn->setIcon(ic);
+        m_shuffleBtn->setText(ic.isNull() ? QStringLiteral("🔀") : QString());
+    }
+    if (m_prevBtn) m_prevBtn->setIcon(themeIcon(QStringLiteral("media-skip-backward"), QStyle::SP_MediaSkipBackward, &pal));
+    if (m_nextBtn) m_nextBtn->setIcon(themeIcon(QStringLiteral("media-skip-forward"), QStyle::SP_MediaSkipForward, &pal));
+    if (m_playPauseBtn) {
+        onPlaybackStateChanged(m_player ? m_player->playbackState() : QMediaPlayer::StoppedState);
+    }
+    if (m_muteBtn) {
+        onMutedChanged(m_player ? m_player->isMuted() : false);
+    }
+    if (m_repeatBtn) {
+        onRepeatModeChanged(m_player ? m_player->repeatMode() : RepeatMode::Off);
+    }
+}
+
 void MainWindow::refreshCurrentView() {
     const QString query = m_searchEdit->text().trimmed();
     if (m_albumViewBar) {
@@ -1325,7 +1713,7 @@ void MainWindow::refreshCurrentView() {
     }
 
     if (m_viewMode == ViewMode::Folders) {
-        m_viewHeaderLabel->setText(QStringLiteral("Carpetas de la biblioteca"));
+        m_viewHeaderLabel->setText(tr("Carpetas de la biblioteca"));
         m_viewHeaderLabel->setToolTip(m_viewHeaderLabel->text());
         if (m_centerStack && m_folderBrowser) {
             m_centerStack->setCurrentWidget(m_folderBrowser);
@@ -1340,7 +1728,7 @@ void MainWindow::refreshCurrentView() {
     }
 
     if (m_viewMode == ViewMode::Artists) {
-        m_viewHeaderLabel->setText(QStringLiteral("Artistas"));
+        m_viewHeaderLabel->setText(tr("Artistas"));
         m_groupList->setViewMode(QListView::ListMode);
         m_groupList->setFlow(QListView::TopToBottom);
         m_groupList->setWrapping(false);
@@ -1350,11 +1738,11 @@ void MainWindow::refreshCurrentView() {
         m_groupList->blockSignals(true);
         m_groupList->clear();
 
-        auto *allItem = new QListWidgetItem(QStringLiteral("Todos los artistas"), m_groupList);
+        auto *allItem = new QListWidgetItem(tr("Todos los artistas"), m_groupList);
         allItem->setData(Qt::UserRole, QString());
         for (const auto &a : m_db->artists(query)) {
-            const QString label = QStringLiteral("%1  (%2 canciones • %3 álbumes)")
-                                      .arg(a.artist)
+            const QString label = tr("%1  (%2 canciones • %3 álbumes)")
+                                      .arg(localizeArtistGroup(a.artist))
                                       .arg(a.trackCount)
                                       .arg(a.albumCount);
             auto *it = new QListWidgetItem(label, m_groupList);
@@ -1370,7 +1758,7 @@ void MainWindow::refreshCurrentView() {
 
         m_visibleTracks = m_db->queryTracks(query, m_selectedArtist, QString(), false);
     } else if (m_viewMode == ViewMode::Albums) {
-        m_viewHeaderLabel->setText(QStringLiteral("Álbumes"));
+        m_viewHeaderLabel->setText(tr("Álbumes"));
         const auto albumList = m_db->albums(QString(), query);
 
         if (m_albumViewMode == AlbumViewMode::Details) {
@@ -1381,14 +1769,16 @@ void MainWindow::refreshCurrentView() {
             int selectedRow = -1;
             for (int r = 0; r < albumList.size(); ++r) {
                 const auto &alb = albumList[r];
+                const QString dispAlbum = localizeAlbumGroup(alb.album);
+                const QString dispArtist = localizeArtistGroup(alb.artist);
                 auto *titleItem = new QTableWidgetItem(
-                    QIcon(loadCoverPixmap(alb.coverPath, QSize(28, 28))), alb.album);
+                    QIcon(loadCoverPixmap(alb.coverPath, QSize(28, 28))), dispAlbum);
                 titleItem->setData(Qt::UserRole, alb.album);
                 titleItem->setData(Qt::UserRole + 1, alb.artist);
-                titleItem->setToolTip(alb.album);
+                titleItem->setToolTip(dispAlbum);
 
-                auto *artistItem = new QTableWidgetItem(alb.artist);
-                artistItem->setToolTip(alb.artist);
+                auto *artistItem = new QTableWidgetItem(dispArtist);
+                artistItem->setToolTip(dispArtist);
                 auto *yearItem = new SortKeyTableItem(
                     alb.year > 0 ? QString::number(alb.year) : QStringLiteral("-"), alb.year);
                 yearItem->setTextAlignment(Qt::AlignCenter);
@@ -1398,7 +1788,7 @@ void MainWindow::refreshCurrentView() {
 
                 auto *tracksItem = new SortKeyTableItem(QString::number(alb.trackCount), alb.trackCount);
                 tracksItem->setTextAlignment(Qt::AlignCenter);
-                tracksItem->setToolTip(QStringLiteral("%1 pista(s)").arg(alb.trackCount));
+                tracksItem->setToolTip(tr("%1 pista(s)").arg(alb.trackCount));
 
                 const QString durText = formatDurationMs(alb.totalDurationMs);
                 auto *durItem = new SortKeyTableItem(durText, alb.totalDurationMs);
@@ -1445,16 +1835,18 @@ void MainWindow::refreshCurrentView() {
 
             const QSize coverSz = isCompact ? QSize(32, 32) : QSize(84, 84);
             for (const auto &alb : albumList) {
+                const QString dispAlbum = localizeAlbumGroup(alb.album);
+                const QString dispArtist = localizeArtistGroup(alb.artist);
                 const QString label = isCompact
-                                          ? QStringLiteral("%1 — %2").arg(alb.album, alb.artist)
-                                          : QStringLiteral("%1\n%2").arg(alb.album, alb.artist);
+                                          ? QStringLiteral("%1 — %2").arg(dispAlbum, dispArtist)
+                                          : QStringLiteral("%1\n%2").arg(dispAlbum, dispArtist);
                 auto *it = new QListWidgetItem(
                     QIcon(loadCoverPixmap(alb.coverPath, coverSz)),
                     label, m_groupList);
                 it->setData(Qt::UserRole, alb.album);
                 it->setData(Qt::UserRole + 1, alb.artist);
-                it->setToolTip(QStringLiteral("%1 — %2 (%3 pistas • %4)")
-                                   .arg(alb.album, alb.artist)
+                it->setToolTip(tr("%1 — %2 (%3 pistas • %4)")
+                                   .arg(dispAlbum, dispArtist)
                                    .arg(alb.trackCount)
                                    .arg(formatDurationMs(alb.totalDurationMs)));
                 if (alb.album == m_selectedAlbum && alb.artist == m_selectedArtist) {
@@ -1468,11 +1860,11 @@ void MainWindow::refreshCurrentView() {
 
         m_visibleTracks = m_db->queryTracks(query, m_selectedArtist, m_selectedAlbum, false);
     } else if (m_viewMode == ViewMode::Favorites) {
-        m_viewHeaderLabel->setText(QStringLiteral("Favoritos"));
+        m_viewHeaderLabel->setText(tr("Favoritos"));
         m_groupStack->hide();
         m_visibleTracks = m_db->queryTracks(query, QString(), QString(), true);
     } else if (m_viewMode == ViewMode::Playlist && m_activePlaylistId > 0) {
-        QString plName = QStringLiteral("Playlist");
+        QString plName = tr("Playlist");
         for (const auto &pl : m_db->playlists()) {
             if (pl.id == m_activePlaylistId) {
                 plName = pl.name;
@@ -1483,7 +1875,7 @@ void MainWindow::refreshCurrentView() {
         m_groupStack->hide();
         m_visibleTracks = m_db->playlistTracks(m_activePlaylistId, query);
     } else {
-        m_viewHeaderLabel->setText(QStringLiteral("Todas las canciones"));
+        m_viewHeaderLabel->setText(tr("Todas las canciones"));
         m_groupStack->hide();
         m_visibleTracks = m_db->queryTracks(query, QString(), QString(), false);
     }
@@ -1498,18 +1890,18 @@ void MainWindow::populateTracksTable(const QList<Track> &tracks) {
     const auto cur = m_player->currentTrack();
     for (int r = 0; r < tracks.size(); ++r) {
         const Track &t = tracks[r];
-        const bool isCurrent = cur.has_value() && cur->filePath == t.filePath;
+        const bool isCurrent = cur.has_value() && LibraryDatabase::pathsEqual(cur->filePath, t.filePath);
 
         auto *favItem = new QTableWidgetItem(t.favorite ? QStringLiteral("♥") : QStringLiteral("♡"));
         favItem->setTextAlignment(Qt::AlignCenter);
         favItem->setData(Qt::UserRole, t.id);
-        favItem->setToolTip(t.favorite ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"));
+        favItem->setToolTip(t.favorite ? tr("Quitar de favoritos") : tr("Añadir a favoritos"));
 
         const QString numText = t.trackNumber > 0 ? QString::number(t.trackNumber) : QStringLiteral("-");
         auto *numItem = new QTableWidgetItem(numText);
         numItem->setTextAlignment(Qt::AlignCenter);
         if (t.trackNumber > 0) {
-            numItem->setToolTip(QStringLiteral("Pista #%1").arg(t.trackNumber));
+            numItem->setToolTip(tr("Pista #%1").arg(t.trackNumber));
         }
 
         const QString fullTitle = t.displayTitle();
@@ -1557,7 +1949,7 @@ void MainWindow::populateTracksTable(const QList<Track> &tracks) {
 
 void MainWindow::addMusicFolder() {
     const QString dir = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("Seleccionar carpeta de música"),
+        this, tr("Seleccionar carpeta de música"),
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
     if (dir.isEmpty()) return;
 
@@ -1565,7 +1957,7 @@ void MainWindow::addMusicFolder() {
     const int imported = m_db->syncFolderWithPortableDatabase(dir);
     if (imported > 0) {
         statusBar()->showMessage(
-            QStringLiteral("Biblioteca cargada al instante desde %1 (%2 pistas). Verificando cambios...")
+            tr("Biblioteca cargada al instante desde %1 (%2 pistas). Verificando cambios...")
                 .arg(LibraryDatabase::portableDatabaseFileName())
                 .arg(imported),
             5000);
@@ -1575,13 +1967,13 @@ void MainWindow::addMusicFolder() {
 
 void MainWindow::manageLibraryFolders() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Carpetas de la biblioteca"));
+    dlg.setWindowTitle(tr("Carpetas de la biblioteca"));
     dlg.resize(580, 360);
 
     auto *layout = new QVBoxLayout(&dlg);
     auto *infoLbl = new QLabel(
-        QStringLiteral("Cada carpeta de biblioteca guarda automáticamente una base de datos portable (%1) "
-                       "para evitar reescaneos al cambiar de equipo y conservar tus datos si la unidad está desconectada.")
+        tr("Cada carpeta de biblioteca guarda automáticamente una base de datos portable (%1) "
+           "para evitar reescaneos al cambiar de equipo y conservar tus datos si la unidad está desconectada.")
             .arg(LibraryDatabase::portableDatabaseFileName()),
         &dlg);
     infoLbl->setWordWrap(true);
@@ -1599,11 +1991,11 @@ void MainWindow::manageLibraryFolders() {
             const bool hasPortable = online && QFileInfo::exists(LibraryDatabase::portableDatabasePath(folder));
             QString label;
             if (!online) {
-                label = QStringLiteral("⚠ %1  [Sin acceso — datos conservados]").arg(folder);
+                label = tr("⚠ %1  [Sin acceso — datos conservados]").arg(folder);
             } else if (hasPortable) {
-                label = QStringLiteral("✓ %1  [BD portable activa]").arg(folder);
+                label = tr("✓ %1  [BD portable activa]").arg(folder);
             } else {
-                label = QStringLiteral("✓ %1  [En línea]").arg(folder);
+                label = tr("✓ %1  [En línea]").arg(folder);
             }
             auto *item = new QListWidgetItem(label, list);
             item->setData(Qt::UserRole, folder);
@@ -1614,21 +2006,22 @@ void MainWindow::manageLibraryFolders() {
     layout->addWidget(list, 1);
 
     auto *btnRow = new QHBoxLayout();
-    auto *addBtn = new QPushButton(QStringLiteral("Añadir carpeta..."), &dlg);
-    auto *rmBtn = new QPushButton(QStringLiteral("Quitar seleccionada"), &dlg);
+    auto *addBtn = new QPushButton(tr("Añadir carpeta..."), &dlg);
+    auto *rmBtn = new QPushButton(tr("Quitar seleccionada"), &dlg);
     btnRow->addWidget(addBtn);
     btnRow->addWidget(rmBtn);
     btnRow->addStretch();
     layout->addLayout(btnRow);
 
     auto *closeBtns = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    if (auto *cb = closeBtns->button(QDialogButtonBox::Close)) cb->setText(tr("Cerrar"));
     connect(closeBtns, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
     layout->addWidget(closeBtns);
 
     bool changed = false;
     connect(addBtn, &QPushButton::clicked, &dlg, [&]() {
         const QString dir = QFileDialog::getExistingDirectory(
-            &dlg, QStringLiteral("Añadir carpeta de música"),
+            &dlg, tr("Añadir carpeta de música"),
             QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
         if (!dir.isEmpty() && m_db->addLibraryFolder(dir)) {
             m_db->syncFolderWithPortableDatabase(dir);
@@ -1655,7 +2048,7 @@ void MainWindow::manageLibraryFolders() {
 void MainWindow::rescanLibrary() {
     const QStringList folders = m_db->libraryFolders();
     if (folders.isEmpty()) {
-        statusBar()->showMessage(QStringLiteral("Añade al menos una carpeta de música primero."), 4000);
+        statusBar()->showMessage(tr("Añade al menos una carpeta de música primero."), 4000);
         return;
     }
 
@@ -1669,7 +2062,7 @@ void MainWindow::rescanLibrary() {
 
     if (accessible.isEmpty()) {
         statusBar()->showMessage(
-            QStringLiteral("Sin acceso a las carpetas de la biblioteca (%1). Se conservan todos los datos guardados.")
+            tr("Sin acceso a las carpetas de la biblioteca (%1). Se conservan todos los datos guardados.")
                 .arg(offline.join(QStringLiteral(", "))),
             7000);
         return;
@@ -1677,11 +2070,11 @@ void MainWindow::rescanLibrary() {
 
     if (importedTotal > 0) {
         statusBar()->showMessage(
-            QStringLiteral("Sincronizadas %1 pistas desde BD portable. Buscando cambios...").arg(importedTotal),
+            tr("Sincronizadas %1 pistas desde BD portable. Buscando cambios...").arg(importedTotal),
             5000);
     } else if (!offline.isEmpty()) {
         statusBar()->showMessage(
-            QStringLiteral("Carpeta(s) sin acceso omitida(s) sin perder datos: %1")
+            tr("Carpeta(s) sin acceso omitida(s) sin perder datos: %1")
                 .arg(offline.join(QStringLiteral(", "))),
             6000);
     }
@@ -1692,9 +2085,9 @@ void MainWindow::rescanLibrary() {
 void MainWindow::openAudioFiles() {
     const QStringList files = QFileDialog::getOpenFileNames(
         this,
-        QStringLiteral("Abrir archivos de audio"),
+        tr("Abrir archivos de audio"),
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
-        QStringLiteral("Audio (*.mp3 *.flac *.opus *.ogg *.oga *.m4a *.aac *.wav *.wv *.wma *.aiff);;Playlists (*.m3u *.m3u8);;Todos (*)"));
+        tr("Audio (*.mp3 *.flac *.opus *.ogg *.oga *.m4a *.aac *.wav *.wv *.wma *.aiff);;Playlists (*.m3u *.m3u8);;Todos (*)"));
     if (!files.isEmpty()) {
         openPaths(files);
     }
@@ -1703,34 +2096,34 @@ void MainWindow::openAudioFiles() {
 void MainWindow::createNewPlaylist() {
     bool ok = false;
     const QString name = QInputDialog::getText(
-        this, QStringLiteral("Nueva playlist"),
-        QStringLiteral("Nombre de la playlist:"), QLineEdit::Normal, QString(), &ok).trimmed();
+        this, tr("Nueva playlist"),
+        tr("Nombre de la playlist:"), QLineEdit::Normal, QString(), &ok).trimmed();
     if (!ok || name.isEmpty()) return;
 
     if (m_db->createPlaylist(name) < 0) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("Ya existe una playlist con ese nombre."));
+        QMessageBox::warning(this, tr("Error"),
+                             tr("Ya existe una playlist con ese nombre."));
     }
 }
 
 void MainWindow::importM3UPlaylist() {
     const QString file = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Importar playlist M3U"),
+        this, tr("Importar playlist M3U"),
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
-        QStringLiteral("Playlists M3U (*.m3u *.m3u8)"));
+        tr("Playlists M3U (*.m3u *.m3u8)"));
     if (file.isEmpty()) return;
 
     const QList<Track> tracks = m_db->importM3U(file);
     if (tracks.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("Importar M3U"),
-                                 QStringLiteral("No se encontraron archivos válidos en la playlist."));
+        QMessageBox::information(this, tr("Importar M3U"),
+                                 tr("No se encontraron archivos válidos en la playlist."));
         return;
     }
 
     QString plName = QFileInfo(file).completeBaseName();
     qint64 plId = m_db->createPlaylist(plName);
     if (plId < 0) {
-        plId = m_db->createPlaylist(plName + QStringLiteral(" (importada)"));
+        plId = m_db->createPlaylist(plName + tr(" (importada)"));
     }
     if (plId > 0) {
         QList<qint64> ids;
@@ -1739,25 +2132,25 @@ void MainWindow::importM3UPlaylist() {
         }
         m_db->addTracksToPlaylist(plId, ids);
     }
-    statusBar()->showMessage(QStringLiteral("Importadas %1 pistas desde M3U.").arg(tracks.size()), 4000);
+    statusBar()->showMessage(tr("Importadas %1 pistas desde M3U.").arg(tracks.size()), 4000);
 }
 
 void MainWindow::exportCurrentM3U() {
     if (m_visibleTracks.isEmpty()) {
-        statusBar()->showMessage(QStringLiteral("No hay pistas en la vista actual para exportar."), 3000);
+        statusBar()->showMessage(tr("No hay pistas en la vista actual para exportar."), 3000);
         return;
     }
     const QString file = QFileDialog::getSaveFileName(
-        this, QStringLiteral("Exportar playlist M3U8"),
+        this, tr("Exportar playlist M3U8"),
         QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation))
             .filePath(m_viewHeaderLabel->text() + QStringLiteral(".m3u8")),
-        QStringLiteral("Playlist M3U8 (*.m3u8);;Playlist M3U (*.m3u)"));
+        tr("Playlist M3U8 (*.m3u8);;Playlist M3U (*.m3u)"));
     if (file.isEmpty()) return;
 
     if (LibraryDatabase::exportM3U(file, m_visibleTracks)) {
-        statusBar()->showMessage(QStringLiteral("Playlist exportada a %1").arg(file), 4000);
+        statusBar()->showMessage(tr("Playlist exportada a %1").arg(file), 4000);
     } else {
-        QMessageBox::warning(this, QStringLiteral("Error"), QStringLiteral("No se pudo guardar el archivo M3U."));
+        QMessageBox::warning(this, tr("Error"), tr("No se pudo guardar el archivo M3U."));
     }
 }
 
@@ -1769,33 +2162,33 @@ void MainWindow::showPlaylistContextMenu(const QPoint &pos) {
     const QString plName = item->data(Qt::UserRole + 1).toString();
 
     QMenu menu(this);
-    menu.addAction(QStringLiteral("Reproducir playlist"), this, [this, plId]() {
+    menu.addAction(tr("Reproducir playlist"), this, [this, plId]() {
         const auto tracks = m_db->playlistTracks(plId);
         if (!tracks.isEmpty()) m_player->setQueueAndPlay(tracks, 0);
     });
-    menu.addAction(QStringLiteral("Renombrar..."), this, [this, plId, plName]() {
+    menu.addAction(tr("Renombrar..."), this, [this, plId, plName]() {
         bool ok = false;
         const QString newName = QInputDialog::getText(
-            this, QStringLiteral("Renombrar playlist"),
-            QStringLiteral("Nuevo nombre:"), QLineEdit::Normal, plName, &ok).trimmed();
+            this, tr("Renombrar playlist"),
+            tr("Nuevo nombre:"), QLineEdit::Normal, plName, &ok).trimmed();
         if (ok && !newName.isEmpty()) {
             m_db->renamePlaylist(plId, newName);
             if (m_activePlaylistId == plId) m_viewHeaderLabel->setText(newName);
         }
     });
-    menu.addAction(QStringLiteral("Exportar a M3U8..."), this, [this, plId, plName]() {
+    menu.addAction(tr("Exportar a M3U8..."), this, [this, plId, plName]() {
         const auto tracks = m_db->playlistTracks(plId);
         const QString file = QFileDialog::getSaveFileName(
-            this, QStringLiteral("Exportar playlist"),
+            this, tr("Exportar playlist"),
             QDir(QStandardPaths::writableLocation(QStandardPaths::MusicLocation))
                 .filePath(plName + QStringLiteral(".m3u8")),
-            QStringLiteral("Playlist M3U8 (*.m3u8)"));
+            tr("Playlist M3U8 (*.m3u8)"));
         if (!file.isEmpty()) LibraryDatabase::exportM3U(file, tracks);
     });
     menu.addSeparator();
-    menu.addAction(QStringLiteral("Eliminar playlist"), this, [this, plId, plName]() {
-        if (QMessageBox::question(this, QStringLiteral("Eliminar playlist"),
-                                  QStringLiteral("¿Eliminar la playlist «%1»?").arg(plName)) == QMessageBox::Yes) {
+    menu.addAction(tr("Eliminar playlist"), this, [this, plId, plName]() {
+        if (QMessageBox::question(this, tr("Eliminar playlist"),
+                                  tr("¿Eliminar la playlist «%1»?").arg(plName)) == QMessageBox::Yes) {
             if (m_activePlaylistId == plId) {
                 m_activePlaylistId = -1;
                 m_viewMode = ViewMode::AllTracks;
@@ -1856,20 +2249,20 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
 
     QMenu menu(this);
     menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                   QStringLiteral("Reproducir ahora"), this, [this, rows]() {
+                   tr("Reproducir ahora"), this, [this, rows]() {
         if (!rows.isEmpty()) m_player->setQueueAndPlay(m_visibleTracks, rows.first());
     });
-    menu.addAction(QStringLiteral("Reproducir a continuación"), this, [this, selected]() {
+    menu.addAction(tr("Reproducir a continuación"), this, [this, selected]() {
         for (int i = static_cast<int>(selected.size()) - 1; i >= 0; --i) {
             m_player->enqueueNext(selected[i]);
         }
     });
-    menu.addAction(QStringLiteral("Añadir a la cola"), this, [this, selected]() {
+    menu.addAction(tr("Añadir a la cola"), this, [this, selected]() {
         m_player->enqueueTracks(selected);
     });
 
     // Add to playlist submenu
-    auto *plMenu = menu.addMenu(QStringLiteral("Añadir a playlist"));
+    auto *plMenu = menu.addMenu(tr("Añadir a playlist"));
     for (const auto &pl : m_db->playlists()) {
         plMenu->addAction(pl.name, this, [this, plId = pl.id, selected]() {
             QList<qint64> ids;
@@ -1880,11 +2273,11 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
         });
     }
     plMenu->addSeparator();
-    plMenu->addAction(QStringLiteral("Nueva playlist..."), this, [this, selected]() {
+    plMenu->addAction(tr("Nueva playlist..."), this, [this, selected]() {
         bool ok = false;
         const QString name = QInputDialog::getText(
-            this, QStringLiteral("Nueva playlist"),
-            QStringLiteral("Nombre:"), QLineEdit::Normal, QString(), &ok).trimmed();
+            this, tr("Nueva playlist"),
+            tr("Nombre:"), QLineEdit::Normal, QString(), &ok).trimmed();
         if (ok && !name.isEmpty()) {
             const qint64 plId = m_db->createPlaylist(name);
             if (plId > 0) {
@@ -1898,7 +2291,7 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
     });
 
     if (m_viewMode == ViewMode::Playlist && m_activePlaylistId > 0 && rows.size() == 1) {
-        menu.addAction(QStringLiteral("Quitar de esta playlist"), this, [this, row = rows.first()]() {
+        menu.addAction(tr("Quitar de esta playlist"), this, [this, row = rows.first()]() {
             m_db->removeTrackFromPlaylist(m_activePlaylistId, row);
             refreshCurrentView();
         });
@@ -1906,7 +2299,7 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
 
     menu.addSeparator();
     const bool allFav = std::all_of(selected.cbegin(), selected.cend(), [](const Track &t) { return t.favorite; });
-    menu.addAction(allFav ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"),
+    menu.addAction(allFav ? tr("Quitar de favoritos") : tr("Añadir a favoritos"),
                    this, [this, selected, target = !allFav]() {
         for (Track t : selected) {
             if (t.id > 0) {
@@ -1919,14 +2312,14 @@ void MainWindow::showTrackContextMenu(const QPoint &pos) {
 
     menu.addAction(themeIcon(QStringLiteral("document-edit")),
                    selected.size() == 1
-                       ? QStringLiteral("Editar metadatos...")
-                       : QStringLiteral("Editar metadatos (%1 pistas)...").arg(selected.size()),
+                       ? tr("Editar metadatos...")
+                       : tr("Editar metadatos (%1 pistas)...").arg(selected.size()),
                    this, [this, selected]() {
         editTracksMetadata(selected);
     });
 
     menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
-                   QStringLiteral("Abrir carpeta del archivo"), this, [first = selected.first()]() {
+                   tr("Abrir carpeta del archivo"), this, [first = selected.first()]() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(first.filePath).absolutePath()));
     });
 
@@ -1945,7 +2338,24 @@ void MainWindow::playAllVisible(bool shuffled) {
 void MainWindow::editTracksMetadata(const QList<Track> &tracks) {
     if (tracks.isEmpty()) return;
 
+    QStringList targetPaths;
+    targetPaths.reserve(tracks.size());
+    for (const Track &t : tracks) {
+        targetPaths.append(t.filePath);
+    }
+
+    PlayerController::SuspendedMediaState suspendedState;
     MetadataEditorDialog dlg(tracks, m_hideScrollBars, this);
+#ifdef Q_OS_WIN
+    // Release QMediaPlayer's file handle right before TagLib writes (Windows forbids overwriting open files)
+    dlg.setBeforeSaveCallback([this, &suspendedState, &targetPaths]() {
+        suspendedState = m_player->suspendMediaForFileOperation(targetPaths);
+    });
+    dlg.setAfterSaveCallback([this, &suspendedState]() {
+        m_player->resumeMediaAfterFileOperation(suspendedState);
+        suspendedState = {};
+    });
+#endif
     if (dlg.exec() != QDialog::Accepted) return;
 
     const QList<Track> &updated = dlg.updatedTracks();
@@ -1961,7 +2371,7 @@ void MainWindow::editTracksMetadata(const QList<Track> &tracks) {
         const QString cleanPath = QDir::cleanPath(t.filePath);
         for (const QString &folder : accessibleFolders) {
             const QString cleanFolder = QDir::cleanPath(folder);
-            if (cleanPath == cleanFolder || cleanPath.startsWith(cleanFolder + QLatin1Char('/'))) {
+            if (LibraryDatabase::isPathUnderFolder(cleanPath, cleanFolder)) {
                 foldersToSave.insert(cleanFolder);
             }
         }
@@ -1974,14 +2384,14 @@ void MainWindow::editTracksMetadata(const QList<Track> &tracks) {
         m_folderBrowser->refresh();
     }
     statusBar()->showMessage(
-        QStringLiteral("Metadatos actualizados en %1 archivo(s).").arg(updated.size()),
+        tr("Metadatos actualizados en %1 archivo(s).").arg(updated.size()),
         4500);
 }
 
 void MainWindow::onFolderPathRenamed(const QString &oldPath, const QString &newPath) {
     const int updatedRows = m_db->renameTrackPaths(oldPath, newPath);
     statusBar()->showMessage(
-        QStringLiteral("Renombrado a «%1» (%2 pista(s) actualizadas en la biblioteca).")
+        tr("Renombrado a «%1» (%2 pista(s) actualizadas en la biblioteca).")
             .arg(QFileInfo(newPath).fileName())
             .arg(updatedRows),
         4500);
@@ -1990,7 +2400,7 @@ void MainWindow::onFolderPathRenamed(const QString &oldPath, const QString &newP
 // --- Scanner Slots ---
 
 void MainWindow::onScanStarted() {
-    m_scanLabel->setText(QStringLiteral("Escaneando biblioteca..."));
+    m_scanLabel->setText(tr("Escaneando biblioteca..."));
     m_scanLabel->show();
     m_scanProgress->setRange(0, 0);
     m_scanProgress->show();
@@ -1999,7 +2409,7 @@ void MainWindow::onScanStarted() {
 void MainWindow::onScanProgress(int current, int total, const QString &currentFile) {
     m_scanProgress->setRange(0, std::max(1, total));
     m_scanProgress->setValue(current);
-    m_scanLabel->setText(QStringLiteral("Escaneando %1 / %2: %3")
+    m_scanLabel->setText(tr("Escaneando %1 / %2: %3")
                              .arg(current)
                              .arg(total)
                              .arg(QFileInfo(currentFile).fileName()));
@@ -2018,7 +2428,7 @@ void MainWindow::onScanFinished(const QStringList &folders,
 
     if (cancelled) {
         refreshCurrentView();
-        statusBar()->showMessage(QStringLiteral("Escaneo cancelado."), 3500);
+        statusBar()->showMessage(tr("Escaneo cancelado."), 3500);
         return;
     }
 
@@ -2032,11 +2442,11 @@ void MainWindow::onScanFinished(const QStringList &folders,
 
     refreshCurrentView();
     const QStringList offline = m_db->offlineLibraryFolders();
-    QString msg = QStringLiteral("Biblioteca actualizada (%1 pistas nuevas/actualizadas, %2 eliminadas).")
+    QString msg = tr("Biblioteca actualizada (%1 pistas nuevas/actualizadas, %2 eliminadas).")
                       .arg(updatedCount)
                       .arg(removed);
     if (!offline.isEmpty()) {
-        msg += QStringLiteral(" • %1 carpeta(s) sin acceso conservada(s).").arg(offline.size());
+        msg += tr(" • %1 carpeta(s) sin acceso conservada(s).").arg(offline.size());
     }
     statusBar()->showMessage(msg, 5500);
 }
@@ -2046,7 +2456,7 @@ void MainWindow::onScanFinished(const QStringList &folders,
 void MainWindow::onCurrentTrackChanged(const std::optional<Track> &track, int) {
     if (!track.has_value()) {
         setWindowTitle(QStringLiteral("Music Player Qt"));
-        m_npTitleLabel->setText(QStringLiteral("Nada reproduciéndose"));
+        m_npTitleLabel->setText(tr("Nada reproduciéndose"));
         m_npArtistLabel->clear();
         m_npAlbumLabel->clear();
         m_npTechLabel->clear();
@@ -2054,7 +2464,7 @@ void MainWindow::onCurrentTrackChanged(const std::optional<Track> &track, int) {
         m_npFavBtn->setText(QStringLiteral("♡"));
         m_barFavBtn->setEnabled(false);
         m_barFavBtn->setText(QStringLiteral("♡"));
-        m_miniTitleLabel->setText(QStringLiteral("Sin reproducción"));
+        m_miniTitleLabel->setText(tr("Sin reproducción"));
         m_miniArtistLabel->clear();
         m_durationLabel->setText(QStringLiteral("0:00"));
         m_elapsedLabel->setText(QStringLiteral("0:00"));
@@ -2086,7 +2496,7 @@ void MainWindow::onCurrentTrackChanged(const std::optional<Track> &track, int) {
     m_npFavBtn->setEnabled(canFav);
     m_barFavBtn->setEnabled(canFav);
     m_npFavBtn->setText(track->favorite ? QStringLiteral("♥") : QStringLiteral("♡"));
-    m_npFavBtn->setToolTip(track->favorite ? QStringLiteral("Quitar de favoritos") : QStringLiteral("Añadir a favoritos"));
+    m_npFavBtn->setToolTip(track->favorite ? tr("Quitar de favoritos") : tr("Añadir a favoritos"));
     m_barFavBtn->setText(track->favorite ? QStringLiteral("♥") : QStringLiteral("♡"));
 
     m_miniTitleLabel->setText(track->displayTitle());
@@ -2098,7 +2508,20 @@ void MainWindow::onCurrentTrackChanged(const std::optional<Track> &track, int) {
     }
 
     updateCoverLabels(track->coverPath);
-    m_lyricsWidget->setLyrics(LyricsParser::findForTrack(track->filePath), track->displayTitle());
+
+    // Load lyrics asynchronously so slow storage (USB / WSL 9P / network) never blocks playback start
+    const uint64_t lyricsReqId = ++m_lyricsRequestId;
+    const QString lyricsFilePath = track->filePath;
+    const QString lyricsTitle = track->displayTitle();
+    m_lyricsWidget->clear();
+    (void)QtConcurrent::run([this, lyricsReqId, lyricsFilePath, lyricsTitle]() {
+        LyricsData data = LyricsParser::findForTrack(lyricsFilePath);
+        QMetaObject::invokeMethod(this, [this, lyricsReqId, data = std::move(data), lyricsTitle]() {
+            if (lyricsReqId == m_lyricsRequestId) {
+                m_lyricsWidget->setLyrics(data, lyricsTitle);
+            }
+        }, Qt::QueuedConnection);
+    });
 
     onQueueChanged();
     populateTracksTable(m_visibleTracks);
@@ -2151,18 +2574,18 @@ void MainWindow::onRepeatModeChanged(RepeatMode mode) {
         case RepeatMode::Off:
             m_repeatBtn->setChecked(false);
             m_repeatBtn->setIcon(themeIcon(QStringLiteral("media-playlist-repeat")));
-            m_repeatBtn->setToolTip(QStringLiteral("Repetición: Desactivada"));
+            m_repeatBtn->setToolTip(tr("Repetición: Desactivada"));
             break;
         case RepeatMode::RepeatAll:
             m_repeatBtn->setChecked(true);
             m_repeatBtn->setIcon(themeIcon(QStringLiteral("media-playlist-repeat")));
-            m_repeatBtn->setToolTip(QStringLiteral("Repetición: Toda la cola"));
+            m_repeatBtn->setToolTip(tr("Repetición: Toda la cola"));
             break;
         case RepeatMode::RepeatOne:
             m_repeatBtn->setChecked(true);
             m_repeatBtn->setIcon(themeIcon(QStringLiteral("media-playlist-repeat-song"),
                                            QStyle::SP_BrowserReload));
-            m_repeatBtn->setToolTip(QStringLiteral("Repetición: Una canción"));
+            m_repeatBtn->setToolTip(tr("Repetición: Una canción"));
             break;
     }
 }
@@ -2170,7 +2593,7 @@ void MainWindow::onRepeatModeChanged(RepeatMode mode) {
 void MainWindow::onQueueChanged() {
     const auto &q = m_player->queue();
     const int curIdx = m_player->currentIndex();
-    m_rightTabs->setTabText(1, QStringLiteral("Cola (%1)").arg(q.size()));
+    m_rightTabs->setTabText(1, tr("Cola (%1)").arg(q.size()));
 
     m_queueList->clear();
     for (int i = 0; i < q.size(); ++i) {
@@ -2197,8 +2620,50 @@ void MainWindow::onTrackStartedPlaying(const Track &track) {
 }
 
 void MainWindow::updateCoverLabels(const QString &coverPath) {
-    m_bigCoverLabel->setPixmap(loadCoverPixmap(coverPath, QSize(216, 216)));
-    m_miniCoverLabel->setPixmap(loadCoverPixmap(coverPath, QSize(52, 52)));
+    const uint64_t coverReqId = ++m_coverRequestId;
+    if (coverPath.isEmpty()) {
+        m_bigCoverLabel->setPixmap(loadCoverPixmap(QString(), QSize(216, 216)));
+        m_miniCoverLabel->setPixmap(loadCoverPixmap(QString(), QSize(52, 52)));
+        return;
+    }
+
+    const QString bigKey = QStringLiteral("cov_big_") + coverPath;
+    const QString miniKey = QStringLiteral("cov_mini_") + coverPath;
+    QPixmap bigPm, miniPm;
+    if (QPixmapCache::find(bigKey, &bigPm) && QPixmapCache::find(miniKey, &miniPm)) {
+        m_bigCoverLabel->setPixmap(bigPm);
+        m_miniCoverLabel->setPixmap(miniPm);
+        return;
+    }
+
+    // Load and scale cover image off the GUI thread so remote/WSL/USB cover files never stall UI
+    (void)QtConcurrent::run([this, coverReqId, coverPath, bigKey, miniKey]() {
+        QImage img;
+        if (QFileInfo::exists(coverPath)) {
+            img.load(coverPath);
+        }
+        QImage bigImg;
+        QImage miniImg;
+        if (!img.isNull()) {
+            bigImg = img.scaled(216, 216, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            miniImg = img.scaled(52, 52, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        QMetaObject::invokeMethod(this, [this, coverReqId, bigImg, miniImg, bigKey, miniKey]() {
+            if (coverReqId != m_coverRequestId) return;
+            QPixmap big = bigImg.isNull()
+                              ? loadCoverPixmap(QString(), QSize(216, 216))
+                              : QPixmap::fromImage(bigImg);
+            QPixmap mini = miniImg.isNull()
+                               ? loadCoverPixmap(QString(), QSize(52, 52))
+                               : QPixmap::fromImage(miniImg);
+            if (!bigImg.isNull()) {
+                QPixmapCache::insert(bigKey, big);
+                QPixmapCache::insert(miniKey, mini);
+            }
+            m_bigCoverLabel->setPixmap(big);
+            m_miniCoverLabel->setPixmap(mini);
+        }, Qt::QueuedConnection);
+    });
 }
 
 // --- Queue Panel Actions ---
@@ -2239,14 +2704,14 @@ void MainWindow::saveQueueAsPlaylist() {
 
     bool ok = false;
     const QString name = QInputDialog::getText(
-        this, QStringLiteral("Guardar cola como playlist"),
-        QStringLiteral("Nombre de la playlist:"), QLineEdit::Normal, QString(), &ok).trimmed();
+        this, tr("Guardar cola como playlist"),
+        tr("Nombre de la playlist:"), QLineEdit::Normal, QString(), &ok).trimmed();
     if (!ok || name.isEmpty()) return;
 
     const qint64 plId = m_db->createPlaylist(name);
     if (plId < 0) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("No se pudo crear la playlist (¿nombre duplicado?)."));
+        QMessageBox::warning(this, tr("Error"),
+                             tr("No se pudo crear la playlist (¿nombre duplicado?)."));
         return;
     }
 
@@ -2259,7 +2724,7 @@ void MainWindow::saveQueueAsPlaylist() {
         if (tid > 0) ids.append(tid);
     }
     m_db->addTracksToPlaylist(plId, ids);
-    statusBar()->showMessage(QStringLiteral("Cola guardada en la playlist «%1».").arg(name), 3500);
+    statusBar()->showMessage(tr("Cola guardada en la playlist «%1».").arg(name), 3500);
 }
 
 void MainWindow::toggleCurrentTrackFavorite() {
@@ -2273,9 +2738,9 @@ void MainWindow::toggleCurrentTrackFavorite() {
 
 void MainWindow::loadCustomLrcFile() {
     const QString file = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Seleccionar archivo de letras"),
+        this, tr("Seleccionar archivo de letras"),
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
-        QStringLiteral("Letras (*.lrc *.txt);;Todos (*)"));
+        tr("Letras (*.lrc *.txt);;Todos (*)"));
     if (file.isEmpty()) return;
 
     const auto cur = m_player->currentTrack();
@@ -2314,17 +2779,34 @@ void MainWindow::setScrollBarsHidden(bool hidden) {
 }
 
 void MainWindow::updateAudioDeviceInfo() {
-    if (m_player->isUsingLinuxAudioEngine()) {
+    if (m_player->isUsingNativeAudioEngine()) {
         const SignalPathInfo sp = m_player->signalPath();
         const AudioEngineSettings cfg = m_player->audioEngineSettings();
+        const bool isWindows = PlayerController::isWindowsAudioEngineAvailable();
 
         QString badge = sp.summaryBadge();
         if (badge.isEmpty()) {
-            const QString bName = (cfg.backend == AudioBackendType::AlsaDirect)
-                                      ? QStringLiteral("ALSA Directo (%1)").arg(cfg.alsaDevice.isEmpty() ? QStringLiteral("auto") : cfg.alsaDevice)
-                                      : QStringLiteral("PipeWire Nativo%1")
-                                            .arg(cfg.pipewireTarget.isEmpty() ? QString() : QStringLiteral(" • ") + cfg.pipewireTarget);
-            badge = cfg.bitPerfectMode ? (QStringLiteral("Bit-Perfect • ") + bName) : bName;
+            QString bName;
+            switch (cfg.backend) {
+            case AudioBackendType::AlsaDirect:
+                bName = QStringLiteral("ALSA Directo (%1)").arg(cfg.alsaDevice.isEmpty() ? QStringLiteral("auto") : cfg.alsaDevice);
+                break;
+            case AudioBackendType::PipeWireNative:
+                bName = QStringLiteral("PipeWire Nativo%1")
+                            .arg(cfg.pipewireTarget.isEmpty() ? QString() : QStringLiteral(" • ") + cfg.pipewireTarget);
+                break;
+            case AudioBackendType::WasapiExclusive:
+                bName = QStringLiteral("WASAPI Exclusivo");
+                break;
+            case AudioBackendType::WasapiShared:
+                bName = QStringLiteral("WASAPI Compartido");
+                break;
+            case AudioBackendType::QtMultimedia:
+                bName = QStringLiteral("Qt Multimedia");
+                break;
+            }
+            const bool bpEligible = (cfg.backend != AudioBackendType::WasapiShared) && cfg.bitPerfectMode;
+            badge = bpEligible ? (QStringLiteral("Bit-Perfect • ") + bName) : bName;
         }
 
         const QString srcStr = (sp.sourceSampleRate > 0)
@@ -2333,39 +2815,43 @@ void MainWindow::updateAudioDeviceInfo() {
                                          .arg(sp.sourceBitDepth)
                                          .arg(formatSampleRateKHz(sp.sourceSampleRate))
                                          .arg(sp.sourceChannels)
-                                   : QStringLiteral("En espera");
+                                   : tr("En espera");
         const QString hwStr = (sp.hardwareDetected && sp.hardwareRunning)
                                   ? QStringLiteral("%1 • %2 (period %3 / buffer %4)")
                                         .arg(sp.hardwareFormat,
                                              formatSampleRateKHz(sp.hardwareRate))
                                         .arg(sp.hardwarePeriodSize)
                                         .arg(sp.hardwareBufferSize)
-                                  : QStringLiteral("En reposo / no detectado");
+                                  : tr("En reposo / no detectado");
 
+        const bool bpRequested = (cfg.backend != AudioBackendType::WasapiShared) && cfg.bitPerfectMode;
         const QString statusLine = sp.isBitPerfect
-                                       ? QStringLiteral("<b>✓ Bit-Perfect verificado</b>")
-                                       : (cfg.bitPerfectMode
-                                              ? QStringLiteral("<b>Bit-Perfect solicitado</b>")
-                                              : QStringLiteral("Motor nativo Linux (%1)").arg(sp.backendName));
+                                       ? tr("<b>✓ Bit-Perfect verificado</b>")
+                                       : (bpRequested
+                                              ? tr("<b>Bit-Perfect solicitado</b>")
+                                              : (isWindows
+                                                     ? tr("Motor nativo Windows (%1)").arg(sp.backendName)
+                                                     : tr("Motor nativo Linux (%1)").arg(sp.backendName)));
 
-        const QString tip = QStringLiteral(
+        const QString hwVolLabel = isWindows ? tr("Hardware DAC (WASAPI)") : tr("Hardware DAC (ALSA)");
+        const QString tip = tr(
             "%1<br>"
             "Backend: %2<br>"
             "Salida: %3<br>"
             "Fuente: %4<br>"
-            "Hardware DAC (/proc/asound): %5<br>"
+            "Hardware DAC: %5<br>"
             "EQ: %6 • Gapless: %7 • Volumen: %8<br>"
             "<i>Haz clic para abrir Motor de audio, DAC, Signal Path y EQ</i>")
                                 .arg(statusLine,
                                      sp.backendName.toHtmlEscaped(),
-                                     sp.outputDeviceName.isEmpty() ? QStringLiteral("Predeterminado") : sp.outputDeviceName.toHtmlEscaped(),
+                                     sp.outputDeviceName.isEmpty() ? tr("Predeterminado") : sp.outputDeviceName.toHtmlEscaped(),
                                      srcStr.toHtmlEscaped(),
                                      hwStr.toHtmlEscaped(),
-                                     sp.eqActive ? QStringLiteral("Activo") : QStringLiteral("Desactivado/Bypass"),
-                                     cfg.gaplessPlayback ? QStringLiteral("Activo") : QStringLiteral("Desactivado"),
+                                     sp.eqActive ? tr("Activo") : tr("Desactivado/Bypass"),
+                                     cfg.gaplessPlayback ? tr("Activo") : tr("Desactivado"),
                                      cfg.volumeControlMode == VolumeControlMode::HardwareAlsa
-                                         ? QStringLiteral("Hardware DAC (ALSA)")
-                                         : QStringLiteral("Software 64-bit"));
+                                         ? hwVolLabel
+                                         : tr("Software 64-bit"));
 
         if (m_audioDeviceBtn) {
             m_audioDeviceBtn->setText(badge);
@@ -2373,8 +2859,8 @@ void MainWindow::updateAudioDeviceInfo() {
         }
 
         if (m_npAudioOutBtn) {
-            m_npAudioOutBtn->setText(sp.isBitPerfect ? QStringLiteral("Salida • Bit-Perfect")
-                                                     : QStringLiteral("Salida"));
+            m_npAudioOutBtn->setText(sp.isBitPerfect ? tr("Salida • Bit-Perfect")
+                                                     : tr("Salida"));
             m_npAudioOutBtn->setToolTip(tip);
         }
         return;
@@ -2383,12 +2869,12 @@ void MainWindow::updateAudioDeviceInfo() {
     const QAudioDevice dev = m_player->audioDevice();
     if (dev.isNull()) {
         if (m_audioDeviceBtn) {
-            m_audioDeviceBtn->setText(QStringLiteral("Sin dispositivo de audio"));
+            m_audioDeviceBtn->setText(tr("Sin dispositivo de audio"));
             m_audioDeviceBtn->setToolTip(QString());
         }
         if (m_npAudioOutBtn) {
-            m_npAudioOutBtn->setText(QStringLiteral("Salida"));
-            m_npAudioOutBtn->setToolTip(QStringLiteral("Sin dispositivo de audio • Haz clic para configurar"));
+            m_npAudioOutBtn->setText(tr("Salida"));
+            m_npAudioOutBtn->setToolTip(tr("Sin dispositivo de audio • Haz clic para configurar"));
         }
         return;
     }
@@ -2402,7 +2888,7 @@ void MainWindow::updateAudioDeviceInfo() {
     for (const auto f : dev.supportedSampleFormats()) {
         supportedFmts << PlayerController::sampleFormatName(f);
     }
-    const QString tip = QStringLiteral(
+    const QString tip = tr(
         "<b>Tarjeta de audio activa (Qt Multimedia)</b><br>"
         "Dispositivo: %1%2<br>"
         "ID: <code>%3</code><br>"
@@ -2412,7 +2898,7 @@ void MainWindow::updateAudioDeviceInfo() {
         "Formatos soportados: %11<br>"
         "<i>Haz clic para configurar motor de audio, DAC o ecualizador</i>")
                             .arg(desc.toHtmlEscaped(),
-                                 dev.isDefault() ? QStringLiteral(" (Predeterminado)") : QString(),
+                                 dev.isDefault() ? tr(" (Predeterminado)") : QString(),
                                  QString::fromUtf8(dev.id()).toHtmlEscaped(),
                                  rateStr,
                                  fmtStr,
@@ -2429,14 +2915,14 @@ void MainWindow::updateAudioDeviceInfo() {
     }
 
     if (m_npAudioOutBtn) {
-        m_npAudioOutBtn->setText(QStringLiteral("Salida"));
+        m_npAudioOutBtn->setText(tr("Salida"));
         m_npAudioOutBtn->setToolTip(tip);
     }
 }
 
 void MainWindow::showAudioDeviceDialog() {
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Motor de audio, DAC y Ecualizador"));
+    dlg.setWindowTitle(tr("Motor de audio, DAC y Ecualizador"));
     dlg.setMinimumWidth(680);
 
     auto *rootLayout = new QVBoxLayout(&dlg);
@@ -2445,30 +2931,39 @@ void MainWindow::showAudioDeviceDialog() {
 
     AudioEngineSettings cfg = m_player->audioEngineSettings();
     const bool linuxAvailable = PlayerController::isLinuxAudioEngineAvailable();
+    const bool windowsAvailable = PlayerController::isWindowsAudioEngineAvailable();
+    const bool nativeAvailable = PlayerController::isNativeAudioEngineAvailable();
     const QList<AlsaCardInfo> alsaCards = linuxAvailable ? LinuxHardwareProbe::enumerateAlsaCards() : QList<AlsaCardInfo>{};
     const QList<PipeWireSinkInfo> pwSinks = linuxAvailable ? LinuxHardwareProbe::enumeratePipeWireSinks() : QList<PipeWireSinkInfo>{};
     const QList<int> pwAllowedRates = linuxAvailable ? LinuxHardwareProbe::queryPipeWireAllowedRates() : QList<int>{};
+    const QList<WasapiDeviceInfo> wasapiDevices = windowsAvailable ? WindowsHardwareProbe::enumerateDevices(true) : QList<WasapiDeviceInfo>{};
     const auto qtDevices = m_player->availableAudioDevices();
 
     // =========================================================================
-    // TAB 1: Salida, DAC y Ruta de Señal (Signal Path)
+    // TAB 1: Output, DAC & Live Signal Path
     // =========================================================================
     auto *outTab = new QWidget(tabs);
     auto *outLayout = new QVBoxLayout(outTab);
 
-    auto *engineGroup = new QGroupBox(QStringLiteral("Motor de salida y DAC"), outTab);
+    auto *engineGroup = new QGroupBox(tr("Motor de salida y DAC"), outTab);
     auto *engineForm = new QFormLayout(engineGroup);
     engineForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     engineForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
     auto *backendCombo = new QComboBox(engineGroup);
     if (linuxAvailable) {
-        backendCombo->addItem(QStringLiteral("PipeWire Nativo (frecuencia nativa dinámica)"),
+        backendCombo->addItem(tr("PipeWire Nativo (frecuencia nativa dinámica)"),
                               static_cast<int>(AudioBackendType::PipeWireNative));
-        backendCombo->addItem(QStringLiteral("ALSA Directo Exclusivo (hw:X,Y — acceso directo al DAC)"),
+        backendCombo->addItem(tr("ALSA Directo Exclusivo (hw:X,Y — acceso directo al DAC)"),
                               static_cast<int>(AudioBackendType::AlsaDirect));
     }
-    backendCombo->addItem(QStringLiteral("Qt Multimedia (compatibilidad estándar)"),
+    if (windowsAvailable) {
+        backendCombo->addItem(tr("WASAPI Compartido (EQ 64-bit, Gapless y SoXR)"),
+                              static_cast<int>(AudioBackendType::WasapiShared));
+        backendCombo->addItem(tr("WASAPI Exclusivo (Bit-Perfect directo al DAC)"),
+                              static_cast<int>(AudioBackendType::WasapiExclusive));
+    }
+    backendCombo->addItem(tr("Qt Multimedia (compatibilidad estándar)"),
                           static_cast<int>(AudioBackendType::QtMultimedia));
     const int curBackendIdx = backendCombo->findData(static_cast<int>(cfg.backend));
     backendCombo->setCurrentIndex(curBackendIdx >= 0 ? curBackendIdx : 0);
@@ -2477,34 +2972,43 @@ void MainWindow::showAudioDeviceDialog() {
     deviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     auto *bitPerfectCheck = new QCheckBox(
-        QStringLiteral("Modo Bit-Perfect (PCM entero bit-exacto, bypass automático de EQ/ReplayGain)"), engineGroup);
+        tr("Modo Bit-Perfect (PCM entero bit-exacto, bypass automático de EQ/ReplayGain)"), engineGroup);
     bitPerfectCheck->setChecked(cfg.bitPerfectMode);
 
     auto *gaplessCheck = new QCheckBox(
-        QStringLiteral("Reproducción Gapless (sin pausas entre pistas consecutivas)"), engineGroup);
+        tr("Reproducción Gapless (sin pausas entre pistas consecutivas)"), engineGroup);
     gaplessCheck->setChecked(cfg.gaplessPlayback);
 
     auto *volModeCombo = new QComboBox(engineGroup);
-    volModeCombo->addItem(QStringLiteral("Software (DSP 64-bit)"), static_cast<int>(VolumeControlMode::Software));
-    volModeCombo->addItem(QStringLiteral("Hardware del DAC (ALSA Mixer)"), static_cast<int>(VolumeControlMode::HardwareAlsa));
+    volModeCombo->addItem(tr("Software (DSP 64-bit)"), static_cast<int>(VolumeControlMode::Software));
+    volModeCombo->addItem(
+        windowsAvailable ? tr("Hardware / Endpoint del DAC (WASAPI)") : tr("Hardware del DAC (ALSA Mixer)"),
+        static_cast<int>(VolumeControlMode::HardwareAlsa));
     volModeCombo->setCurrentIndex(volModeCombo->findData(static_cast<int>(cfg.volumeControlMode)));
 
     auto *resamplerCombo = new QComboBox(engineGroup);
-    resamplerCombo->addItem(QStringLiteral("SoXR Muy Alta Calidad (28-bit)"), static_cast<int>(ResamplerQuality::SoXrVhq));
-    resamplerCombo->addItem(QStringLiteral("FFmpeg SWR Alta calidad"), static_cast<int>(ResamplerQuality::High));
-    resamplerCombo->addItem(QStringLiteral("FFmpeg SWR Rápida"), static_cast<int>(ResamplerQuality::Fast));
+    resamplerCombo->addItem(tr("SoXR Muy Alta Calidad (28-bit)"), static_cast<int>(ResamplerQuality::SoXrVhq));
+    resamplerCombo->addItem(tr("FFmpeg SWR Alta calidad"), static_cast<int>(ResamplerQuality::High));
+    resamplerCombo->addItem(tr("FFmpeg SWR Rápida"), static_cast<int>(ResamplerQuality::Fast));
     resamplerCombo->setCurrentIndex(resamplerCombo->findData(static_cast<int>(cfg.resamplerQuality)));
 
-    engineForm->addRow(QStringLiteral("Motor de audio:"), backendCombo);
-    engineForm->addRow(QStringLiteral("Dispositivo / DAC:"), deviceCombo);
-    engineForm->addRow(QStringLiteral("Fidelidad:"), bitPerfectCheck);
-    engineForm->addRow(QStringLiteral("Continuidad:"), gaplessCheck);
-    engineForm->addRow(QStringLiteral("Control de volumen:"), volModeCombo);
-    engineForm->addRow(QStringLiteral("Resampling:"), resamplerCombo);
+    engineForm->addRow(tr("Motor de audio:"), backendCombo);
+    engineForm->addRow(tr("Dispositivo / DAC:"), deviceCombo);
+    if (nativeAvailable) {
+        engineForm->addRow(tr("Fidelidad:"), bitPerfectCheck);
+        engineForm->addRow(tr("Continuidad:"), gaplessCheck);
+        engineForm->addRow(tr("Control de volumen:"), volModeCombo);
+        engineForm->addRow(tr("Resampling:"), resamplerCombo);
+    } else {
+        bitPerfectCheck->hide();
+        gaplessCheck->hide();
+        volModeCombo->hide();
+        resamplerCombo->hide();
+    }
     outLayout->addWidget(engineGroup);
 
     // Group 2: Live Signal Path & Kernel DAC specifications (scrollable so dialog always fits on screen)
-    auto *spGroup = new QGroupBox(QStringLiteral("Ruta de señal y hardware en vivo (Signal Path)"), outTab);
+    auto *spGroup = new QGroupBox(tr("Ruta de señal y hardware en vivo (Signal Path)"), outTab);
     auto *spGroupLayout = new QVBoxLayout(spGroup);
     spGroupLayout->setContentsMargins(6, 6, 6, 6);
 
@@ -2546,14 +3050,14 @@ void MainWindow::showAudioDeviceDialog() {
     auto *spCapsLbl = makeValLbl(true);
     auto *spPwRatesLbl = makeValLbl();
 
-    spForm->addRow(QStringLiteral("Estado:"), spStatusLbl);
-    spForm->addRow(QStringLiteral("Fuente (archivo):"), spSourceLbl);
-    spForm->addRow(QStringLiteral("Procesamiento DSP:"), spDspLbl);
-    spForm->addRow(QStringLiteral("Salida del motor:"), spEngineOutLbl);
-    spForm->addRow(QStringLiteral("DAC en kernel:"), spKernelHwLbl);
-    spForm->addRow(QStringLiteral("Capacidades del DAC:"), spCapsLbl);
+    spForm->addRow(tr("Estado:"), spStatusLbl);
+    spForm->addRow(tr("Fuente (archivo):"), spSourceLbl);
+    spForm->addRow(tr("Procesamiento DSP:"), spDspLbl);
+    spForm->addRow(tr("Salida del motor:"), spEngineOutLbl);
+    spForm->addRow(windowsAvailable ? tr("Hardware WASAPI:") : tr("DAC en kernel:"), spKernelHwLbl);
+    spForm->addRow(tr("Capacidades del DAC:"), spCapsLbl);
     if (linuxAvailable) {
-        spForm->addRow(QStringLiteral("PipeWire allowed-rates:"), spPwRatesLbl);
+        spForm->addRow(tr("PipeWire allowed-rates:"), spPwRatesLbl);
     } else {
         spPwRatesLbl->hide();
     }
@@ -2563,10 +3067,10 @@ void MainWindow::showAudioDeviceDialog() {
     outLayout->addWidget(spGroup, 1);
 
     tabs->addTab(outTab, themeIcon(QStringLiteral("audio-card"), QStyle::SP_MediaVolume),
-                 QStringLiteral("Salida y Signal Path"));
+                 tr("Salida y Signal Path"));
 
     // =========================================================================
-    // TAB 2: Ecualizador gráfico (10 bandas) y ReplayGain (scrollable on compact screens)
+    // TAB 2: 10-Band Graphic Equalizer & ReplayGain (scrollable on compact screens)
     // =========================================================================
     auto *eqScroll = new QScrollArea(tabs);
     eqScroll->setWidgetResizable(true);
@@ -2577,29 +3081,29 @@ void MainWindow::showAudioDeviceDialog() {
     auto *eqLayout = new QVBoxLayout(eqTab);
 
     auto *bpNoticeLbl = new QLabel(
-        QStringLiteral("ℹ El modo Bit-Perfect está activado: el ecualizador y ReplayGain quedan en bypass automático para preservar la señal intacta."),
+        tr("ℹ El modo Bit-Perfect está activado: el ecualizador y ReplayGain quedan en bypass automático para preservar la señal intacta."),
         eqTab);
     bpNoticeLbl->setWordWrap(true);
     bpNoticeLbl->setFrameShape(QFrame::StyledPanel);
     bpNoticeLbl->setMargin(8);
     eqLayout->addWidget(bpNoticeLbl);
 
-    auto *eqGroup = new QGroupBox(QStringLiteral("Ecualizador gráfico de 10 bandas (64-bit biquad)"), eqTab);
+    auto *eqGroup = new QGroupBox(tr("Ecualizador gráfico de 10 bandas (64-bit biquad)"), eqTab);
     auto *eqGroupLayout = new QVBoxLayout(eqGroup);
 
     auto *eqTopBar = new QHBoxLayout();
-    auto *eqEnableCheck = new QCheckBox(QStringLiteral("Activar ecualizador"), eqGroup);
+    auto *eqEnableCheck = new QCheckBox(tr("Activar ecualizador"), eqGroup);
     eqEnableCheck->setChecked(cfg.eq.enabled);
     auto *presetCombo = new QComboBox(eqGroup);
-    presetCombo->addItem(QStringLiteral("Personalizado"));
+    presetCombo->addItem(tr("Personalizado"));
     const auto presets = AudioDsp::eqPresets();
     for (auto it = presets.constBegin(); it != presets.constEnd(); ++it) {
         presetCombo->addItem(it.key());
     }
-    auto *eqResetBtn = new QPushButton(QStringLiteral("Restablecer plano"), eqGroup);
+    auto *eqResetBtn = new QPushButton(tr("Restablecer plano"), eqGroup);
     eqTopBar->addWidget(eqEnableCheck);
     eqTopBar->addStretch();
-    eqTopBar->addWidget(new QLabel(QStringLiteral("Preajuste:"), eqGroup));
+    eqTopBar->addWidget(new QLabel(tr("Preajuste:"), eqGroup));
     eqTopBar->addWidget(presetCombo);
     eqTopBar->addWidget(eqResetBtn);
     eqGroupLayout->addLayout(eqTopBar);
@@ -2669,14 +3173,14 @@ void MainWindow::showAudioDeviceDialog() {
     eqLayout->addWidget(eqGroup);
 
     // ReplayGain group
-    auto *rgGroup = new QGroupBox(QStringLiteral("ReplayGain (normalización de sonoridad sin compresión)"), eqTab);
+    auto *rgGroup = new QGroupBox(tr("ReplayGain (normalización de sonoridad sin compresión)"), eqTab);
     auto *rgForm = new QFormLayout(rgGroup);
     rgForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
     auto *rgModeCombo = new QComboBox(rgGroup);
-    rgModeCombo->addItem(QStringLiteral("Desactivado"), static_cast<int>(ReplayGainMode::Off));
-    rgModeCombo->addItem(QStringLiteral("Por pista (Track Gain)"), static_cast<int>(ReplayGainMode::Track));
-    rgModeCombo->addItem(QStringLiteral("Por álbum (Album Gain — preserva dinámica del álbum)"), static_cast<int>(ReplayGainMode::Album));
+    rgModeCombo->addItem(tr("Desactivado"), static_cast<int>(ReplayGainMode::Off));
+    rgModeCombo->addItem(tr("Por pista (Track Gain)"), static_cast<int>(ReplayGainMode::Track));
+    rgModeCombo->addItem(tr("Por álbum (Album Gain — preserva dinámica del álbum)"), static_cast<int>(ReplayGainMode::Album));
     rgModeCombo->setCurrentIndex(rgModeCombo->findData(static_cast<int>(cfg.replayGainMode)));
 
     auto *rgPreRow = new QHBoxLayout();
@@ -2688,14 +3192,18 @@ void MainWindow::showAudioDeviceDialog() {
     rgPreRow->addWidget(rgPreSlider, 1);
     rgPreRow->addWidget(rgPreValLbl);
 
-    rgForm->addRow(QStringLiteral("Modo ReplayGain:"), rgModeCombo);
-    rgForm->addRow(QStringLiteral("Preamplificación:"), rgPreRow);
+    rgForm->addRow(tr("Modo ReplayGain:"), rgModeCombo);
+    rgForm->addRow(tr("Preamplificación:"), rgPreRow);
     eqLayout->addWidget(rgGroup);
     eqLayout->addStretch();
     eqScroll->setWidget(eqTab);
 
-    tabs->addTab(eqScroll, themeIcon(QStringLiteral("view-media-equalizer"), QStyle::SP_MediaVolume),
-                 QStringLiteral("Ecualizador y ReplayGain"));
+    if (nativeAvailable) {
+        tabs->addTab(eqScroll, themeIcon(QStringLiteral("view-media-equalizer"), QStyle::SP_MediaVolume),
+                     tr("Ecualizador y ReplayGain"));
+    } else {
+        eqScroll->hide();
+    }
 
     // =========================================================================
     // Helper lambdas for populating devices, syncing settings, & live refresh
@@ -2707,11 +3215,11 @@ void MainWindow::showAudioDeviceDialog() {
         deviceCombo->clear();
 
         if (backend == AudioBackendType::PipeWireNative) {
-            deviceCombo->addItem(QStringLiteral("Predeterminado del sistema (PipeWire)"), QString());
+            deviceCombo->addItem(tr("Predeterminado del sistema (PipeWire)"), QString());
             int selectIdx = 0;
             for (const auto &s : pwSinks) {
                 QString label = s.description.isEmpty() ? s.name : s.description;
-                if (s.isDefault) label += QStringLiteral(" (Predeterminado)");
+                if (s.isDefault) label += tr(" (Predeterminado)");
                 if (!s.sampleSpec.isEmpty()) label += QStringLiteral("  [%1]").arg(s.sampleSpec);
                 deviceCombo->addItem(label, s.name);
                 if (!cfg.pipewireTarget.isEmpty() && s.name == cfg.pipewireTarget) {
@@ -2729,17 +3237,29 @@ void MainWindow::showAudioDeviceDialog() {
                 }
             }
             if (alsaCards.isEmpty()) {
-                deviceCombo->addItem(QStringLiteral("No se detectaron dispositivos ALSA hw:X,Y"), QString());
+                deviceCombo->addItem(tr("No se detectaron dispositivos ALSA hw:X,Y"), QString());
             } else {
                 deviceCombo->setCurrentIndex(selectIdx);
             }
+        } else if (backend == AudioBackendType::WasapiShared || backend == AudioBackendType::WasapiExclusive) {
+            deviceCombo->addItem(tr("Predeterminado de Windows (WASAPI)"), QString());
+            int selectIdx = 0;
+            for (const auto &w : wasapiDevices) {
+                QString label = w.displayName();
+                if (w.isDefault) label += tr(" (Predeterminado)");
+                deviceCombo->addItem(label, w.id);
+                if (!cfg.wasapiDeviceId.isEmpty() && w.id == cfg.wasapiDeviceId) {
+                    selectIdx = deviceCombo->count() - 1;
+                }
+            }
+            deviceCombo->setCurrentIndex(selectIdx);
         } else {
             const QByteArray activeId = m_player->audioDevice().id();
             int selectIdx = 0;
             for (int i = 0; i < qtDevices.size(); ++i) {
                 const auto &d = qtDevices[i];
                 const QString label = d.isDefault()
-                                          ? QStringLiteral("%1 (Predeterminado)").arg(d.description())
+                                          ? tr("%1 (Predeterminado)").arg(d.description())
                                           : d.description();
                 deviceCombo->addItem(label, d.id());
                 if (d.id() == activeId) selectIdx = i;
@@ -2747,32 +3267,40 @@ void MainWindow::showAudioDeviceDialog() {
             deviceCombo->setCurrentIndex(selectIdx);
         }
 
-        const bool isLinux = (backend != AudioBackendType::QtMultimedia);
-        bitPerfectCheck->setEnabled(isLinux);
-        gaplessCheck->setEnabled(isLinux);
-        volModeCombo->setEnabled(isLinux);
-        resamplerCombo->setEnabled(isLinux);
-        eqGroup->setEnabled(isLinux);
-        rgGroup->setEnabled(isLinux);
+        const bool isNative = (backend != AudioBackendType::QtMultimedia);
+        const bool canBitPerfect = isNative && (backend != AudioBackendType::WasapiShared);
+        bitPerfectCheck->setEnabled(canBitPerfect);
+        bitPerfectCheck->setToolTip(
+            backend == AudioBackendType::WasapiShared
+                ? tr("El modo Bit-Perfect requiere WASAPI Exclusivo para omitir el mezclador de Windows.")
+                : QString());
+        gaplessCheck->setEnabled(isNative);
+        volModeCombo->setEnabled(isNative);
+        resamplerCombo->setEnabled(isNative);
+        eqGroup->setEnabled(isNative);
+        rgGroup->setEnabled(isNative);
         updatingUi = false;
     };
 
     auto refreshSignalPathUi = [&]() {
         const auto backend = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
-        bpNoticeLbl->setVisible(backend != AudioBackendType::QtMultimedia && bitPerfectCheck->isChecked());
+        const bool bpActiveUi = (backend != AudioBackendType::QtMultimedia &&
+                                 backend != AudioBackendType::WasapiShared &&
+                                 bitPerfectCheck->isChecked());
+        bpNoticeLbl->setVisible(bpActiveUi);
 
         if (linuxAvailable && !pwAllowedRates.isEmpty()) {
             QStringList rStrs;
             for (int r : pwAllowedRates) rStrs << formatSampleRateKHz(r);
             spPwRatesLbl->setText(rStrs.join(QStringLiteral(", ")));
         } else if (linuxAvailable) {
-            spPwRatesLbl->setText(QStringLiteral("No disponible (pw-metadata)"));
+            spPwRatesLbl->setText(tr("No disponible (pw-metadata)"));
         }
 
         const SignalPathInfo sp = m_player->signalPath();
 
         if (backend == AudioBackendType::QtMultimedia) {
-            spStatusLbl->setText(QStringLiteral("Modo Qt Multimedia (compatibilidad general)"));
+            spStatusLbl->setText(tr("Modo Qt Multimedia (compatibilidad general)"));
             const int idx = deviceCombo->currentIndex();
             if (idx >= 0 && idx < qtDevices.size()) {
                 const auto &d = qtDevices[idx];
@@ -2786,53 +3314,62 @@ void MainWindow::showAudioDeviceDialog() {
                                                  formatSampleRateKHz(pf.sampleRate()),
                                                  PlayerController::sampleFormatName(pf.sampleFormat()),
                                                  formatChannelsLabel(pf.channelCount())));
-                spCapsLbl->setText(QStringLiteral("Frecuencias: %1 – %2 • Formatos: %3")
+                spCapsLbl->setText(tr("Frecuencias: %1 – %2 • Formatos: %3")
                                        .arg(formatSampleRateKHz(d.minimumSampleRate()),
                                             formatSampleRateKHz(d.maximumSampleRate()),
                                             fmts.join(QStringLiteral(", "))));
             }
-            spDspLbl->setText(QStringLiteral("Desactivado (usar PipeWire Nativo o ALSA Directo para EQ/Bit-Perfect)"));
-            spKernelHwLbl->setText(QStringLiteral("Gestionado por el sistema operativo"));
+            spDspLbl->setText(
+                linuxAvailable
+                    ? tr("Desactivado (usar PipeWire Nativo o ALSA Directo para EQ/Bit-Perfect)")
+                    : (windowsAvailable
+                           ? tr("Desactivado (usar WASAPI Compartido o WASAPI Exclusivo para EQ/Bit-Perfect)")
+                           : tr("Reproducción directa mediante Qt Multimedia (FFmpeg)")));
+            spKernelHwLbl->setText(tr("Gestionado por el sistema operativo"));
         } else {
             if (sp.isBitPerfect) {
-                spStatusLbl->setText(QStringLiteral("✓ BIT-PERFECT VERIFICADO — Señal íntegra sin alteración hasta el DAC"));
+                spStatusLbl->setText(tr("✓ BIT-PERFECT VERIFICADO — Señal íntegra sin alteración hasta el DAC"));
             } else if (m_player->isPlaying()) {
                 QStringList reasons;
-                if (!sp.bitPerfectRequested) reasons << QStringLiteral("Modo Bit-Perfect desactivado");
-                if (sp.eqActive) reasons << QStringLiteral("EQ activo");
-                if (sp.replayGainActive) reasons << QStringLiteral("ReplayGain activo");
-                if (sp.resamplingActive) reasons << QStringLiteral("Resampling (%1)").arg(sp.resamplerLabel);
-                if (sp.softwareVolumeActive) reasons << QStringLiteral("Volumen por software");
+                if (backend == AudioBackendType::WasapiShared) {
+                    reasons << tr("Mezclador compartido de Windows");
+                } else if (!sp.bitPerfectRequested) {
+                    reasons << tr("Modo Bit-Perfect desactivado");
+                }
+                if (sp.eqActive) reasons << tr("EQ activo");
+                if (sp.replayGainActive) reasons << tr("ReplayGain activo");
+                if (sp.resamplingActive) reasons << tr("Resampling (%1)").arg(sp.resamplerLabel);
+                if (sp.softwareVolumeActive) reasons << tr("Volumen por software");
                 if (sp.hardwareRunning && sp.hardwareRate > 0 && sp.sourceSampleRate > 0 &&
                     sp.hardwareRate != sp.sourceSampleRate) {
-                    reasons << QStringLiteral("DAC operando a %1").arg(formatSampleRateKHz(sp.hardwareRate));
+                    reasons << tr("DAC operando a %1").arg(formatSampleRateKHz(sp.hardwareRate));
                 }
-                spStatusLbl->setText(QStringLiteral("● Reproducción activa (%1)")
+                spStatusLbl->setText(tr("● Reproducción activa (%1)")
                                          .arg(reasons.isEmpty() ? sp.backendName : reasons.join(QStringLiteral(" • "))));
             } else {
-                spStatusLbl->setText(QStringLiteral("○ En espera — %1%2")
+                spStatusLbl->setText(tr("○ En espera — %1%2")
                                          .arg(sp.backendName,
-                                              bitPerfectCheck->isChecked() ? QStringLiteral(" (Bit-Perfect listo)") : QString()));
+                                              bpActiveUi ? tr(" (Bit-Perfect listo)") : QString()));
             }
 
             QStringList dspParts;
-            if (bitPerfectCheck->isChecked()) {
-                dspParts << QStringLiteral("Bypass total (PCM S32 entero bit-exacto)");
+            if (bpActiveUi) {
+                dspParts << tr("Bypass total (PCM S32 entero bit-exacto)");
             } else {
-                dspParts << (sp.eqActive ? QStringLiteral("EQ 10 bandas activo") : QStringLiteral("EQ desactivado"));
+                dspParts << (sp.eqActive ? tr("EQ 10 bandas activo") : tr("EQ desactivado"));
                 if (sp.replayGainActive) {
-                    dspParts << QStringLiteral("ReplayGain (%1)").arg(formatDb(sp.appliedReplayGainDb));
+                    dspParts << tr("ReplayGain (%1)").arg(formatDb(sp.appliedReplayGainDb));
                 }
-                dspParts << (sp.hardwareMixerActive ? QStringLiteral("Volumen Hardware DAC")
-                                                    : QStringLiteral("Volumen Software 64-bit"));
+                dspParts << (sp.hardwareMixerActive ? tr("Volumen Hardware DAC")
+                                                    : tr("Volumen Software 64-bit"));
             }
             if (sp.resamplingActive) {
-                dspParts << QStringLiteral("Resampling: %1").arg(sp.resamplerLabel);
+                dspParts << tr("Resampling: %1").arg(sp.resamplerLabel);
             } else if (!sp.resamplerLabel.isEmpty()) {
                 dspParts << sp.resamplerLabel;
             }
             if (sp.gaplessArmed) {
-                dspParts << QStringLiteral("Gapless precargado");
+                dspParts << tr("Gapless precargado");
             }
             spDspLbl->setText(dspParts.join(QStringLiteral(" • ")));
 
@@ -2840,68 +3377,104 @@ void MainWindow::showAudioDeviceDialog() {
                 sp.outputSampleRate > 0
                     ? QStringLiteral("%1 • %2 • %3 • %4")
                           .arg(sp.backendName,
-                               sp.outputDeviceName.isEmpty() ? QStringLiteral("Predeterminado") : sp.outputDeviceName,
+                               sp.outputDeviceName.isEmpty() ? tr("Predeterminado") : sp.outputDeviceName,
                                formatSampleRateKHz(sp.outputSampleRate),
                                sp.outputFormat)
-                    : QStringLiteral("%1 • %2 (en espera)")
+                    : tr("%1 • %2 (en espera)")
                           .arg(sp.backendName,
                                deviceCombo->currentText()));
 
             if (sp.hardwareDetected && sp.hardwareRunning) {
                 spKernelHwLbl->setText(
-                    QStringLiteral("ACTIVO • %1 • %2 • period %3 frames / buffer %4 frames")
+                    tr("ACTIVO • %1 • %2 • period %3 frames / buffer %4 frames")
                         .arg(sp.hardwareFormat,
                              formatSampleRateKHz(sp.hardwareRate))
                         .arg(sp.hardwarePeriodSize)
                         .arg(sp.hardwareBufferSize));
             } else if (sp.hardwareDetected) {
-                spKernelHwLbl->setText(QStringLiteral("DAC detectado (en reposo / cerrado)"));
+                spKernelHwLbl->setText(tr("DAC detectado (en reposo / cerrado)"));
             } else {
-                spKernelHwLbl->setText(QStringLiteral("Sin stream PCM abierto en /proc/asound"));
+                spKernelHwLbl->setText(
+                    windowsAvailable
+                        ? tr("Sin stream WASAPI abierto (en espera)")
+                        : tr("Sin stream PCM abierto en /proc/asound"));
             }
 
             // Show selected DAC hardware capabilities
-            QString capsText = QStringLiteral("Sin datos de hardware USB/ALSA para esta salida.");
-            const AlsaCardInfo *matchedCard = nullptr;
-            if (backend == AudioBackendType::AlsaDirect) {
-                const QString hw = deviceCombo->currentData().toString();
-                for (const auto &c : alsaCards) {
-                    if (c.hwId == hw) {
-                        matchedCard = &c;
+            if (backend == AudioBackendType::WasapiShared || backend == AudioBackendType::WasapiExclusive) {
+                const QString selectedId = deviceCombo->currentData().toString();
+                const WasapiDeviceInfo *matchedWasapi = nullptr;
+                for (const auto &w : wasapiDevices) {
+                    if ((!selectedId.isEmpty() && w.id == selectedId) ||
+                        (selectedId.isEmpty() && w.isDefault)) {
+                        matchedWasapi = &w;
                         break;
                     }
+                }
+                if (!matchedWasapi && !wasapiDevices.isEmpty()) {
+                    matchedWasapi = &wasapiDevices.first();
+                }
+                if (matchedWasapi) {
+                    QStringList rList;
+                    for (int r : matchedWasapi->supportedExclusiveRates) rList << formatSampleRateKHz(r);
+                    spCapsLbl->setText(
+                        tr("%1\nModo Compartido (Windows): %2 • %3 • %4\nFormatos Exclusivos PCM: %5\nFrecuencias Exclusivas nativas: %6\nVolumen Endpoint/Hardware: %7")
+                            .arg(matchedWasapi->friendlyName,
+                                 formatSampleRateKHz(matchedWasapi->mixSampleRate),
+                                 matchedWasapi->mixFormatLabel,
+                                 formatChannelsLabel(matchedWasapi->mixChannels),
+                                 matchedWasapi->supportedExclusiveFormats.isEmpty()
+                                     ? tr("No disponible / deshabilitado en Windows")
+                                     : matchedWasapi->supportedExclusiveFormats.join(QStringLiteral(", ")),
+                                 rList.isEmpty()
+                                     ? tr("No disponible")
+                                     : rList.join(QStringLiteral(", ")),
+                                 matchedWasapi->hasHardwareVolume ? tr("Compatible (IAudioEndpointVolume)") : tr("No detectado")));
+                } else {
+                    spCapsLbl->setText(tr("No se detectaron dispositivos WASAPI activos."));
                 }
             } else {
-                const QString sinkName = deviceCombo->currentData().toString();
-                for (const auto &c : alsaCards) {
-                    if (!sinkName.isEmpty() && c.pipewireSink == sinkName) {
-                        matchedCard = &c;
-                        break;
+                QString capsText = tr("Sin datos de hardware USB/ALSA para esta salida.");
+                const AlsaCardInfo *matchedCard = nullptr;
+                if (backend == AudioBackendType::AlsaDirect) {
+                    const QString hw = deviceCombo->currentData().toString();
+                    for (const auto &c : alsaCards) {
+                        if (c.hwId == hw) {
+                            matchedCard = &c;
+                            break;
+                        }
                     }
-                }
-                if (!matchedCard && !alsaCards.isEmpty()) {
-                    // Fallback to currently active card if default sink
-                    if (auto active = LinuxHardwareProbe::findActiveHardwareCard(sinkName)) {
-                        for (const auto &c : alsaCards) {
-                            if (c.cardIndex == active->cardIndex && c.deviceIndex == active->deviceIndex) {
-                                matchedCard = &c;
-                                break;
+                } else {
+                    const QString sinkName = deviceCombo->currentData().toString();
+                    for (const auto &c : alsaCards) {
+                        if (!sinkName.isEmpty() && c.pipewireSink == sinkName) {
+                            matchedCard = &c;
+                            break;
+                        }
+                    }
+                    if (!matchedCard && !alsaCards.isEmpty()) {
+                        if (auto active = LinuxHardwareProbe::findActiveHardwareCard(sinkName)) {
+                            for (const auto &c : alsaCards) {
+                                if (c.cardIndex == active->cardIndex && c.deviceIndex == active->deviceIndex) {
+                                    matchedCard = &c;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
+                if (matchedCard) {
+                    QStringList rList;
+                    for (int r : matchedCard->supportedRates) rList << formatSampleRateKHz(r);
+                    capsText = tr("%1 (%2)\nFormatos PCM: %3\nFrecuencias nativas: %4\nMezclador hardware: %5")
+                                   .arg(matchedCard->cardName,
+                                        matchedCard->hwId,
+                                        matchedCard->supportedFormats.isEmpty() ? tr("Estándar ALSA") : matchedCard->supportedFormats.join(QStringLiteral(", ")),
+                                        rList.isEmpty() ? tr("Estándar ALSA") : rList.join(QStringLiteral(", ")),
+                                        matchedCard->mixerControl.isEmpty() ? tr("No detectado") : matchedCard->mixerControl);
+                }
+                spCapsLbl->setText(capsText);
             }
-            if (matchedCard) {
-                QStringList rList;
-                for (int r : matchedCard->supportedRates) rList << formatSampleRateKHz(r);
-                capsText = QStringLiteral("%1 (%2)\nFormatos PCM: %3\nFrecuencias nativas: %4\nMezclador hardware: %5")
-                               .arg(matchedCard->cardName,
-                                    matchedCard->hwId,
-                                    matchedCard->supportedFormats.isEmpty() ? QStringLiteral("Estándar ALSA") : matchedCard->supportedFormats.join(QStringLiteral(", ")),
-                                    rList.isEmpty() ? QStringLiteral("Estándar ALSA") : rList.join(QStringLiteral(", ")),
-                                    matchedCard->mixerControl.isEmpty() ? QStringLiteral("No detectado") : matchedCard->mixerControl);
-            }
-            spCapsLbl->setText(capsText);
         }
 
         if (sp.sourceSampleRate > 0) {
@@ -2919,7 +3492,7 @@ void MainWindow::showAudioDeviceDialog() {
                                      .arg(cur->formatBadge(),
                                           cur->sampleRate > 0 ? formatSampleRateKHz(cur->sampleRate) : QStringLiteral("-")));
         } else {
-            spSourceLbl->setText(QStringLiteral("Ninguna pista reproduciéndose"));
+            spSourceLbl->setText(tr("Ninguna pista reproduciéndose"));
         }
 
         spGroup->updateGeometry();
@@ -2938,6 +3511,8 @@ void MainWindow::showAudioDeviceDialog() {
                     break;
                 }
             }
+        } else if (cfg.backend == AudioBackendType::WasapiShared || cfg.backend == AudioBackendType::WasapiExclusive) {
+            cfg.wasapiDeviceId = deviceCombo->currentData().toString();
         } else {
             const int idx = deviceCombo->currentIndex();
             if (idx >= 0 && idx < qtDevices.size()) {
@@ -3039,6 +3614,7 @@ void MainWindow::showAudioDeviceDialog() {
     liveTimer->start();
 
     auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    if (auto *cb = btns->button(QDialogButtonBox::Close)) cb->setText(tr("Cerrar"));
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
     rootLayout->addWidget(btns);
 
@@ -3052,18 +3628,30 @@ void MainWindow::showAudioDeviceDialog() {
 }
 
 void MainWindow::showAboutDialog() {
-    QMessageBox::about(
-        this,
-        QStringLiteral("Acerca de Music Player Qt"),
-        QStringLiteral(
-            "<h3>Music Player Qt 1.5</h3>"
-            "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
-            "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa), "
-            "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
-            "resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), ReplayGain, "
-            "control de volumen por hardware del DAC y monitor de ruta de señal en vivo.</p>"
-            "<p>Incluye además biblioteca SQLite con escaneo en segundo plano, TagLib, playlists M3U, "
-            "MPRIS2, letras sincronizadas (.lrc) y visualizador FFT.</p>"));
+#ifdef Q_OS_WIN
+    const QString aboutHtml = tr(
+        "<h3>Music Player Qt 1.6</h3>"
+        "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets para Windows.</p>"
+        "<p>Incluye motor audiófilo nativo <b>WASAPI Compartido y Exclusivo</b>, modo <b>Bit-Perfect</b>, "
+        "reproducción <b>Gapless</b>, resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), "
+        "ReplayGain, control de volumen Endpoint/Hardware del DAC y monitor de ruta de señal en vivo.</p>"
+        "<p>Incluye biblioteca SQLite con base de datos portable (<code>.music-player-qt.db</code>), "
+        "escaneo en segundo plano, editor de metadatos con TagLib 2, explorador de carpetas, "
+        "playlists M3U, letras sincronizadas (.lrc), visualizador FFT, temas populares de KDE Plasma "
+        "(Breeze Dark/Light, Catppuccin, Nordic, Dracula, Sweet, Gruvbox, Tokyo Night), color de acento personalizable "
+        "y fuentes Open Source integradas (<b>0xProto Nerd Font</b>, JetBrains Mono, Fira Code e IBM Plex Mono).</p>");
+#else
+    const QString aboutHtml = tr(
+        "<h3>Music Player Qt 1.6</h3>"
+        "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
+        "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa), "
+        "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
+        "resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), ReplayGain, "
+        "control de volumen por hardware del DAC y monitor de ruta de señal en vivo.</p>"
+        "<p>Incluye además biblioteca SQLite con escaneo en segundo plano, TagLib, playlists M3U, "
+        "MPRIS2, letras sincronizadas (.lrc), visualizador FFT y opciones de apariencia, temas populares de KDE Plasma e idioma.</p>");
+#endif
+    QMessageBox::about(this, tr("Acerca de Music Player Qt"), aboutHtml);
 }
 
 void MainWindow::saveSettings() {

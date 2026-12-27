@@ -14,13 +14,21 @@
 #include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QObject>
+#include <QStringList>
+#include <QThread>
 #include <QVector>
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <optional>
 
 namespace music {
 
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-class LinuxAudioEngine;
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+class NativeAudioEngine;
+#endif
+#ifdef HAVE_WINDOWS_AUDIO_ENGINE
+class WindowsEndpointWatcher;
 #endif
 
 class PlayerController : public QObject {
@@ -40,6 +48,16 @@ public:
     void moveQueueItem(int fromIndex, int toIndex);
     void clearQueue();
     void updateTrackMetadata(const Track &updated);
+    void updateRenamedPaths(const QString &oldPath, const QString &newPath);
+
+    struct SuspendedMediaState {
+        bool wasActive = false;
+        bool wasPlaying = false;
+        qint64 positionMs = 0;
+        int queueIndex = -1;
+    };
+    SuspendedMediaState suspendMediaForFileOperation(const QStringList &targetPaths);
+    void resumeMediaAfterFileOperation(const SuspendedMediaState &state);
 
     const QList<Track> &queue() const { return m_queue; }
     int currentIndex() const { return m_currentIndex; }
@@ -65,9 +83,12 @@ public:
     bool setAudioDeviceById(const QByteArray &deviceId);
     static QString sampleFormatName(QAudioFormat::SampleFormat fmt);
 
-    // High-resolution Linux audio engine (PipeWire Native / ALSA Direct / EQ / Signal Path)
+    // High-resolution native audiophile engine (Linux PipeWire/ALSA & Windows WASAPI Shared/Exclusive)
+    static bool isNativeAudioEngineAvailable();
     static bool isLinuxAudioEngineAvailable();
-    bool isUsingLinuxAudioEngine() const;
+    static bool isWindowsAudioEngineAvailable();
+    bool isUsingNativeAudioEngine() const;
+    bool isUsingLinuxAudioEngine() const { return isUsingNativeAudioEngine(); }
     AudioEngineSettings audioEngineSettings() const { return m_engineSettings; }
     void setAudioEngineSettings(const AudioEngineSettings &settings);
     SignalPathInfo signalPath() const;
@@ -100,6 +121,7 @@ signals:
     void shuffleChanged(bool enabled);
     void repeatModeChanged(music::RepeatMode mode);
     void trackStartedPlaying(const music::Track &track);
+    void mediaLoadingChanged(bool loading);
     void playbackError(const QString &errorMessage);
     void audioSamplesReady(const QVector<float> &monoSamples, int sampleRate);
     void audioDeviceChanged(const QAudioDevice &device);
@@ -112,28 +134,41 @@ private slots:
     void onAudioBufferReceived(const QAudioBuffer &buffer);
 
 private:
-    void loadCurrentIndex(bool autoPlay);
+    void loadCurrentIndex(bool autoPlay, qint64 seekAfterLoadMs = -1);
     void rebuildShuffleOrder(int anchorIndex);
     int nextIndex() const;
     int previousIndex() const;
     void syncNextGaplessTrack();
     int resolveHardwareMixerCardIndex() const;
-    void handleLinuxEndOfMedia();
-    void handleLinuxGaplessTransition(const QString &newFilePath);
+    void handleNativeEndOfMedia();
+    void handleNativeGaplessTransition(const QString &newFilePath);
+    void dispatchMediaTask(std::function<void()> task, bool blocking = false);
 
+    QThread *m_mediaThread = nullptr;
+    QObject *m_mediaWorker = nullptr;
     QMediaPlayer *m_player = nullptr;
     QAudioOutput *m_audioOutput = nullptr;
     QMediaDevices *m_mediaDevices = nullptr;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     QAudioBufferOutput *m_bufferOutput = nullptr;
 #endif
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    LinuxAudioEngine *m_linuxEngine = nullptr;
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    NativeAudioEngine *m_nativeEngine = nullptr;
+#endif
+#ifdef HAVE_WINDOWS_AUDIO_ENGINE
+    WindowsEndpointWatcher *m_wasapiWatcher = nullptr;
 #endif
 
     AudioEngineSettings m_engineSettings;
     float m_volume = 0.8f;
     bool m_muted = false;
+
+    QMediaPlayer::PlaybackState m_cachedPlaybackState = QMediaPlayer::StoppedState;
+    qint64 m_cachedPositionMs = 0;
+    qint64 m_cachedDurationMs = 0;
+    QAudioDevice m_cachedAudioDevice;
+    std::atomic<uint64_t> m_loadGeneration{0};
+    bool m_sourceLoaded = false;
 
     QList<Track> m_queue;
     int m_currentIndex = -1;

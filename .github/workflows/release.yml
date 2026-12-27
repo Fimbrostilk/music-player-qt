@@ -123,6 +123,7 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-svg
             mingw-w64-ucrt-x86_64-qt6-tools
             mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-ffmpeg
             zip
 
       - name: Configure & Build
@@ -148,6 +149,7 @@ jobs:
           if [ -d "$QT_PLUGINS_DIR/multimedia" ]; then
             cp -f "$QT_PLUGINS_DIR/multimedia/"*.dll dist/music-player-qt/multimedia/ || true
           fi
+          find dist/music-player-qt/sqldrivers -type f -name 'qsql*.dll' ! -name 'qsqlite.dll' -delete
           if [ -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" ]; then
             cp -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" dist/music-player-qt/sqldrivers/
           fi

@@ -11,7 +11,9 @@ namespace music {
 enum class AudioBackendType {
     PipeWireNative = 0,
     AlsaDirect = 1,
-    QtMultimedia = 2
+    QtMultimedia = 2,
+    WasapiShared = 3,
+    WasapiExclusive = 4
 };
 
 enum class ResamplerQuality {
@@ -46,6 +48,7 @@ struct AudioEngineSettings {
     QString pipewireTarget; // Empty = default sink, or exact PipeWire node name
     QString alsaDevice;     // e.g. "hw:0,0"
     int alsaCardIndex = 0;
+    QString wasapiDeviceId; // Empty = default Windows render endpoint, or IMMDevice ID
 
     bool bitPerfectMode = false;
     bool gaplessPlayback = true;
@@ -90,6 +93,21 @@ struct PipeWireSinkInfo {
     QString sampleSpec;  // e.g. "s32le 2ch 48000Hz"
     QString state;       // RUNNING / IDLE / SUSPENDED
     bool isDefault = false;
+};
+
+struct WasapiDeviceInfo {
+    QString id;              // IMMDevice endpoint ID string
+    QString friendlyName;    // e.g. "Speakers (CX31993 384Khz HIFI AUDIO)"
+    bool isDefault = false;
+    int mixSampleRate = 0;
+    int mixChannels = 0;
+    int mixBitDepth = 0;
+    QString mixFormatLabel;  // e.g. "Float32"
+    QStringList supportedExclusiveFormats;
+    QList<int> supportedExclusiveRates;
+    bool hasHardwareVolume = false;
+
+    QString displayName() const;
 };
 
 struct SignalPathInfo {

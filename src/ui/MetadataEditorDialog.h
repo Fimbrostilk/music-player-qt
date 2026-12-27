@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QList>
 #include <QString>
+#include <functional>
 
 class QCheckBox;
 class QLabel;
@@ -26,6 +27,8 @@ public:
                                   QWidget *parent = nullptr);
 
     const QList<Track> &updatedTracks() const { return m_updatedTracks; }
+    void setBeforeSaveCallback(std::function<void()> cb) { m_beforeSaveCb = std::move(cb); }
+    void setAfterSaveCallback(std::function<void()> cb) { m_afterSaveCb = std::move(cb); }
 
 private slots:
     void chooseCoverImage();
@@ -38,6 +41,8 @@ private:
     QList<Track> m_tracks;
     QList<Track> m_updatedTracks;
     bool m_batchMode = false;
+    std::function<void()> m_beforeSaveCb;
+    std::function<void()> m_afterSaveCb;
 
     // Cover state
     QString m_initialCoverPath;

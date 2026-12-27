@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QWidget>
+#include <functional>
 
 class QHBoxLayout;
 class QLabel;
@@ -45,6 +46,9 @@ public:
     void openInitialView();
     void navigateTo(const QString &path, bool recordHistory = true);
     void refresh();
+
+    void setBeforePathRenameCallback(std::function<void(const QString &)> cb) { m_beforeRenameCb = std::move(cb); }
+    void setAfterPathRenameCallback(std::function<void(const QString &, const QString &, bool)> cb) { m_afterRenameCb = std::move(cb); }
 
     QList<Track> collectTracksInCurrentFolder() const;
 
@@ -93,6 +97,7 @@ private:
     void rebuildBreadcrumbs();
     void populateView();
     void updateMetricsFromFont();
+    void refreshThemeIcons();
     void updateNavButtons();
     void updateStatusLabel();
     QList<Entry> selectedEntries() const;
@@ -102,6 +107,8 @@ private:
     QString owningLibraryRoot(const QString &path) const;
 
     LibraryDatabase *m_db = nullptr;
+    std::function<void(const QString &)> m_beforeRenameCb;
+    std::function<void(const QString &, const QString &, bool)> m_afterRenameCb;
 
     ViewMode m_viewMode = ViewMode::Icons;
     QString m_currentPath; // Empty string = "Bibliotecas" root overview

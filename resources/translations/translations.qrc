@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/i18n">
+        <file alias="music-player-qt_en.qm">music-player-qt_en.qm</file>
+    </qresource>
+</RCC>

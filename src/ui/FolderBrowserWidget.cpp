@@ -2,6 +2,7 @@
 
 #include "core/LibraryDatabase.h"
 #include "core/MetadataReader.h"
+#include "ui/ThemeIcons.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -73,14 +74,6 @@ private:
     bool m_isDir = false;
     qint64 m_numKey = -1;
 };
-
-QIcon themeIcon(const QString &name, QStyle::StandardPixmap fallback = QStyle::SP_CustomBase) {
-    QIcon icon = QIcon::fromTheme(name);
-    if (icon.isNull() && fallback != QStyle::SP_CustomBase) {
-        icon = QApplication::style()->standardIcon(fallback);
-    }
-    return icon;
-}
 
 QString formatFileSize(qint64 bytes) {
     if (bytes < 0) return QStringLiteral("-");
@@ -159,10 +152,10 @@ FolderBrowserWidget::FolderBrowserWidget(LibraryDatabase *db, QWidget *parent)
         return btn;
     };
 
-    m_backBtn = makeToolBtn(QStringLiteral("go-previous"), QStringLiteral("Atrás (Alt+Izquierda)"), QStyle::SP_ArrowBack);
-    m_forwardBtn = makeToolBtn(QStringLiteral("go-next"), QStringLiteral("Adelante (Alt+Derecha)"), QStyle::SP_ArrowForward);
-    m_upBtn = makeToolBtn(QStringLiteral("go-up"), QStringLiteral("Subir una carpeta (Retroceso)"), QStyle::SP_ArrowUp);
-    m_homeBtn = makeToolBtn(QStringLiteral("go-home"), QStringLiteral("Todas las bibliotecas"), QStyle::SP_DirHomeIcon);
+    m_backBtn = makeToolBtn(QStringLiteral("go-previous"), tr("Atrás (Alt+Izquierda)"), QStyle::SP_ArrowBack);
+    m_forwardBtn = makeToolBtn(QStringLiteral("go-next"), tr("Adelante (Alt+Derecha)"), QStyle::SP_ArrowForward);
+    m_upBtn = makeToolBtn(QStringLiteral("go-up"), tr("Subir una carpeta (Retroceso)"), QStyle::SP_ArrowUp);
+    m_homeBtn = makeToolBtn(QStringLiteral("go-home"), tr("Todas las bibliotecas"), QStyle::SP_DirHomeIcon);
 
     connect(m_backBtn, &QToolButton::clicked, this, &FolderBrowserWidget::goBack);
     connect(m_forwardBtn, &QToolButton::clicked, this, &FolderBrowserWidget::goForward);
@@ -197,9 +190,9 @@ FolderBrowserWidget::FolderBrowserWidget(LibraryDatabase *db, QWidget *parent)
         return btn;
     };
 
-    m_iconsBtn = makeModeBtn(QStringLiteral("view-list-icons"), QStringLiteral("Vista de iconos"), ViewMode::Icons);
-    m_compactBtn = makeModeBtn(QStringLiteral("view-list-text"), QStringLiteral("Vista compacta"), ViewMode::Compact);
-    m_detailsBtn = makeModeBtn(QStringLiteral("view-list-details"), QStringLiteral("Vista detallada"), ViewMode::Details);
+    m_iconsBtn = makeModeBtn(QStringLiteral("view-list-icons"), tr("Vista de iconos"), ViewMode::Icons);
+    m_compactBtn = makeModeBtn(QStringLiteral("view-list-text"), tr("Vista compacta"), ViewMode::Compact);
+    m_detailsBtn = makeModeBtn(QStringLiteral("view-list-details"), tr("Vista detallada"), ViewMode::Details);
     m_iconsBtn->setChecked(true);
 
     auto *modeGroup = new QButtonGroup(this);
@@ -208,18 +201,22 @@ FolderBrowserWidget::FolderBrowserWidget(LibraryDatabase *db, QWidget *parent)
     modeGroup->addButton(m_compactBtn);
     modeGroup->addButton(m_detailsBtn);
 
-    // Action buttons (Play, Edit Metadata, Refresh, Open in Dolphin)
+    // Action buttons (Play, Edit Metadata, Refresh, Open in file manager)
     m_playBtn = makeToolBtn(QStringLiteral("media-playback-start"),
-                            QStringLiteral("Reproducir selección o carpeta actual"),
+                            tr("Reproducir selección o carpeta actual"),
                             QStyle::SP_MediaPlay);
     m_editTagsBtn = makeToolBtn(QStringLiteral("document-edit"),
-                                QStringLiteral("Editar metadatos de la selección o carpeta actual"),
+                                tr("Editar metadatos de la selección o carpeta actual"),
                                 QStyle::SP_FileDialogDetailedView);
     m_refreshBtn = makeToolBtn(QStringLiteral("view-refresh"),
-                               QStringLiteral("Actualizar carpeta (F5)"),
+                               tr("Actualizar carpeta (F5)"),
                                QStyle::SP_BrowserReload);
     m_openExternalBtn = makeToolBtn(QStringLiteral("system-file-manager"),
-                                    QStringLiteral("Abrir en el gestor de archivos del sistema (Dolphin)"),
+#ifdef Q_OS_WIN
+                                    tr("Abrir en el Explorador de archivos"),
+#else
+                                    tr("Abrir en el gestor de archivos del sistema (Dolphin)"),
+#endif
                                     QStyle::SP_DirOpenIcon);
 
     connect(m_playBtn, &QToolButton::clicked, this, &FolderBrowserWidget::playCurrentOrSelection);
@@ -269,8 +266,8 @@ FolderBrowserWidget::FolderBrowserWidget(LibraryDatabase *db, QWidget *parent)
 
     m_tableView = new QTableWidget(0, 6, m_viewStack);
     m_tableView->setHorizontalHeaderLabels({
-        QStringLiteral("Nombre"), QStringLiteral("Tipo"), QStringLiteral("Artista"),
-        QStringLiteral("Álbum"), QStringLiteral("Duración"), QStringLiteral("Tamaño")
+        tr("Nombre"), tr("Tipo"), tr("Artista"),
+        tr("Álbum"), tr("Duración"), tr("Tamaño")
     });
     m_tableView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tableView->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -383,7 +380,7 @@ QString FolderBrowserWidget::owningLibraryRoot(const QString &path) const {
     QString best;
     for (const QString &root : m_db->libraryFolders()) {
         const QString cleanRoot = QDir::cleanPath(root);
-        if (clean == cleanRoot || clean.startsWith(cleanRoot + QLatin1Char('/'))) {
+        if (LibraryDatabase::isPathUnderFolder(clean, cleanRoot)) {
             if (cleanRoot.size() > best.size()) {
                 best = cleanRoot;
             }
@@ -427,7 +424,7 @@ void FolderBrowserWidget::goUp() {
     if (m_currentPath.isEmpty()) return;
 
     const QString root = owningLibraryRoot(m_currentPath);
-    if (!root.isEmpty() && m_currentPath == root) {
+    if (!root.isEmpty() && LibraryDatabase::pathsEqual(m_currentPath, root)) {
         navigateTo(QString(), true);
         return;
     }
@@ -584,7 +581,7 @@ void FolderBrowserWidget::rebuildBreadcrumbs() {
         auto *btn = new QToolButton(m_breadcrumbContainer);
         btn->setText(label);
         btn->setAutoRaise(true);
-        btn->setToolTip(targetPath.isEmpty() ? QStringLiteral("Todas las bibliotecas") : targetPath);
+        btn->setToolTip(targetPath.isEmpty() ? tr("Todas las bibliotecas") : targetPath);
         if (isCurrent) {
             QFont f = btn->font();
             f.setBold(true);
@@ -602,7 +599,7 @@ void FolderBrowserWidget::rebuildBreadcrumbs() {
         m_breadcrumbLayout->addWidget(sep);
     };
 
-    addSegment(QStringLiteral("Bibliotecas"), QString(), m_currentPath.isEmpty());
+    addSegment(tr("Bibliotecas"), QString(), m_currentPath.isEmpty());
 
     if (!m_currentPath.isEmpty()) {
         const QString root = owningLibraryRoot(m_currentPath);
@@ -682,9 +679,9 @@ void FolderBrowserWidget::populateView() {
 
             QString displayName = e.name;
             if (e.isLibraryRoot && e.isOffline) {
-                displayName += QStringLiteral("  [Sin acceso]");
+                displayName += tr("  [Sin acceso]");
             } else if (e.isLibraryRoot && e.hasPortableDb) {
-                displayName += QStringLiteral("  [BD portable]");
+                displayName += tr("  [BD portable]");
             }
 
             auto *nameItem = new FolderSortItem(displayName, e.isDir);
@@ -693,7 +690,7 @@ void FolderBrowserWidget::populateView() {
             nameItem->setToolTip(e.path);
 
             const QString typeStr = e.isDir
-                                        ? (e.isLibraryRoot ? QStringLiteral("Biblioteca") : QStringLiteral("Carpeta"))
+                                        ? (e.isLibraryRoot ? tr("Biblioteca") : tr("Carpeta"))
                                         : e.track.formatBadge();
             auto *typeItem = new FolderSortItem(typeStr, e.isDir);
             typeItem->setToolTip(typeStr);
@@ -764,10 +761,10 @@ void FolderBrowserWidget::populateView() {
             QString tip = e.path;
             if (e.isLibraryRoot) {
                 if (e.isOffline) {
-                    label += isCompact ? QStringLiteral("  [Sin acceso]") : QStringLiteral("\n[Sin acceso]");
-                    tip += QStringLiteral("\nSin acceso temporalmente (datos conservados)");
+                    label += isCompact ? tr("  [Sin acceso]") : tr("\n[Sin acceso]");
+                    tip += tr("\nSin acceso temporalmente (datos conservados)");
                 } else if (e.hasPortableDb) {
-                    tip += QStringLiteral("\nBase de datos portable activa");
+                    tip += tr("\nBase de datos portable activa");
                 }
             } else if (!e.isDir) {
                 tip = QStringLiteral("%1\n%2 — %3\n%4 • %5")
@@ -805,12 +802,12 @@ void FolderBrowserWidget::updateStatusLabel() {
     const int selCount = static_cast<int>(selectedEntries().size());
     QString text;
     if (m_currentPath.isEmpty()) {
-        text = QStringLiteral("%1 carpeta(s) de biblioteca registradas").arg(dirCount);
+        text = tr("%1 carpeta(s) de biblioteca registradas").arg(dirCount);
     } else {
-        text = QStringLiteral("%1 carpeta(s), %2 archivo(s) de audio").arg(dirCount).arg(fileCount);
+        text = tr("%1 carpeta(s), %2 archivo(s) de audio").arg(dirCount).arg(fileCount);
     }
     if (selCount > 0) {
-        text += QStringLiteral(" • %1 seleccionado(s)").arg(selCount);
+        text += tr(" • %1 seleccionado(s)").arg(selCount);
     }
     m_statusLabel->setText(text);
 }
@@ -909,7 +906,7 @@ void FolderBrowserWidget::onListItemActivated(QListWidgetItem *item) {
 
     if (e.isDir) {
         if (e.isOffline) {
-            emit statusMessageRequested(QStringLiteral("Carpeta sin acceso temporalmente: %1").arg(e.path));
+            emit statusMessageRequested(tr("Carpeta sin acceso temporalmente: %1").arg(e.path));
             return;
         }
         navigateTo(e.path, true);
@@ -939,7 +936,7 @@ void FolderBrowserWidget::onTableCellActivated(int row, int) {
 
     if (e.isDir) {
         if (e.isOffline) {
-            emit statusMessageRequested(QStringLiteral("Carpeta sin acceso temporalmente: %1").arg(e.path));
+            emit statusMessageRequested(tr("Carpeta sin acceso temporalmente: %1").arg(e.path));
             return;
         }
         navigateTo(e.path, true);
@@ -985,7 +982,7 @@ void FolderBrowserWidget::playCurrentOrSelection() {
     if (!tracks.isEmpty()) {
         emit playTracksRequested(tracks, 0);
     } else {
-        emit statusMessageRequested(QStringLiteral("No hay archivos de audio en esta carpeta."));
+        emit statusMessageRequested(tr("No hay archivos de audio en esta carpeta."));
     }
 }
 
@@ -1004,7 +1001,7 @@ void FolderBrowserWidget::editMetadataCurrentOrSelection() {
     }
 
     if (tracks.isEmpty()) {
-        emit statusMessageRequested(QStringLiteral("No se encontraron archivos de audio para editar metadatos."));
+        emit statusMessageRequested(tr("No se encontraron archivos de audio para editar metadatos."));
         return;
     }
 
@@ -1016,23 +1013,23 @@ void FolderBrowserWidget::createNewSubfolder() {
     bool ok = false;
     const QString name = QInputDialog::getText(
         this,
-        QStringLiteral("Nueva carpeta"),
-        QStringLiteral("Nombre de la nueva carpeta:"),
+        tr("Nueva carpeta"),
+        tr("Nombre de la nueva carpeta:"),
         QLineEdit::Normal,
         QString(),
         &ok).trimmed();
     if (!ok || name.isEmpty()) return;
 
     if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
-        QMessageBox::warning(this, QStringLiteral("Nombre no válido"),
-                             QStringLiteral("El nombre de la carpeta no puede contener barras."));
+        QMessageBox::warning(this, tr("Nombre no válido"),
+                             tr("El nombre de la carpeta no puede contener barras."));
         return;
     }
 
     QDir dir(m_currentPath);
     if (!dir.mkdir(name)) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("No se pudo crear la carpeta «%1».").arg(name));
+        QMessageBox::warning(this, tr("Error"),
+                             tr("No se pudo crear la carpeta «%1».").arg(name));
         return;
     }
     refresh();
@@ -1044,7 +1041,7 @@ void FolderBrowserWidget::renameSelectedItem() {
 
     const Entry &e = sel.first();
     if (e.isLibraryRoot) {
-        emit statusMessageRequested(QStringLiteral("No se puede renombrar la carpeta raíz de la biblioteca desde aquí."));
+        emit statusMessageRequested(tr("No se puede renombrar la carpeta raíz de la biblioteca desde aquí."));
         return;
     }
     if (e.isOffline) return;
@@ -1052,25 +1049,29 @@ void FolderBrowserWidget::renameSelectedItem() {
     bool ok = false;
     const QString newName = QInputDialog::getText(
         this,
-        e.isDir ? QStringLiteral("Renombrar carpeta") : QStringLiteral("Renombrar archivo"),
-        QStringLiteral("Nuevo nombre:"),
+        e.isDir ? tr("Renombrar carpeta") : tr("Renombrar archivo"),
+        tr("Nuevo nombre:"),
         QLineEdit::Normal,
         e.name,
         &ok).trimmed();
     if (!ok || newName.isEmpty() || newName == e.name) return;
 
     if (newName.contains(QLatin1Char('/')) || newName.contains(QLatin1Char('\\'))) {
-        QMessageBox::warning(this, QStringLiteral("Nombre no válido"),
-                             QStringLiteral("El nombre no puede contener barras."));
+        QMessageBox::warning(this, tr("Nombre no válido"),
+                             tr("El nombre no puede contener barras."));
         return;
     }
 
     const QDir parentDir = QFileInfo(e.path).absoluteDir();
     const QString newPath = QDir::cleanPath(parentDir.filePath(newName));
     if (QFileInfo::exists(newPath)) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("Ya existe un elemento llamado «%1».").arg(newName));
+        QMessageBox::warning(this, tr("Error"),
+                             tr("Ya existe un elemento llamado «%1».").arg(newName));
         return;
+    }
+
+    if (m_beforeRenameCb) {
+        m_beforeRenameCb(e.path);
     }
 
     bool renamed = false;
@@ -1080,9 +1081,13 @@ void FolderBrowserWidget::renameSelectedItem() {
         renamed = QFile::rename(e.path, newPath);
     }
 
+    if (m_afterRenameCb) {
+        m_afterRenameCb(e.path, newPath, renamed);
+    }
+
     if (!renamed) {
-        QMessageBox::warning(this, QStringLiteral("Error al renombrar"),
-                             QStringLiteral("No se pudo renombrar «%1».").arg(e.name));
+        QMessageBox::warning(this, tr("Error al renombrar"),
+                             tr("No se pudo renombrar «%1».").arg(e.name));
         return;
     }
 
@@ -1104,22 +1109,22 @@ void FolderBrowserWidget::showContextMenu(const QPoint &pos) {
     if (sel.isEmpty()) {
         if (!m_currentPath.isEmpty()) {
             menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                           QStringLiteral("Reproducir toda esta carpeta"),
+                           tr("Reproducir toda esta carpeta"),
                            this, &FolderBrowserWidget::playCurrentOrSelection);
             menu.addAction(themeIcon(QStringLiteral("document-edit")),
-                           QStringLiteral("Editar metadatos de esta carpeta (álbum)..."),
+                           tr("Editar metadatos de esta carpeta (álbum)..."),
                            this, &FolderBrowserWidget::editMetadataCurrentOrSelection);
             menu.addSeparator();
             menu.addAction(themeIcon(QStringLiteral("folder-new"), QStyle::SP_DirOpenIcon),
-                           QStringLiteral("Nueva carpeta..."),
+                           tr("Nueva carpeta..."),
                            this, &FolderBrowserWidget::createNewSubfolder);
             menu.addAction(themeIcon(QStringLiteral("system-file-manager"), QStyle::SP_DirOpenIcon),
-                           QStringLiteral("Abrir en el gestor de archivos del sistema"),
+                           tr("Abrir en el gestor de archivos del sistema"),
                            this, &FolderBrowserWidget::openCurrentInSystemFileManager);
             menu.addSeparator();
         }
         menu.addAction(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload),
-                       QStringLiteral("Actualizar"), this, &FolderBrowserWidget::refresh);
+                       tr("Actualizar"), this, &FolderBrowserWidget::refresh);
         menu.exec(vp->mapToGlobal(pos));
         return;
     }
@@ -1130,24 +1135,24 @@ void FolderBrowserWidget::showContextMenu(const QPoint &pos) {
 
     if (single && sel.first().isDir && !sel.first().isOffline) {
         menu.addAction(themeIcon(QStringLiteral("folder-open"), QStyle::SP_DirOpenIcon),
-                       QStringLiteral("Abrir carpeta"), this, [this, p = sel.first().path]() {
+                       tr("Abrir carpeta"), this, [this, p = sel.first().path]() {
             navigateTo(p, true);
         });
     }
 
     menu.addAction(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay),
-                   allDirs ? QStringLiteral("Reproducir carpeta") : QStringLiteral("Reproducir ahora"),
+                   allDirs ? tr("Reproducir carpeta") : tr("Reproducir ahora"),
                    this, &FolderBrowserWidget::playCurrentOrSelection);
 
     if (allFiles) {
-        menu.addAction(QStringLiteral("Reproducir a continuación"), this, [this, sel]() {
+        menu.addAction(tr("Reproducir a continuación"), this, [this, sel]() {
             for (int i = static_cast<int>(sel.size()) - 1; i >= 0; --i) {
                 emit enqueueNextRequested(resolveTrack(sel[i].path));
             }
         });
     }
 
-    menu.addAction(QStringLiteral("Añadir a la cola"), this, [this, sel]() {
+    menu.addAction(tr("Añadir a la cola"), this, [this, sel]() {
         QStringList paths;
         for (const auto &e : sel) {
             if (!e.isOffline) paths.append(e.path);
@@ -1161,15 +1166,15 @@ void FolderBrowserWidget::showContextMenu(const QPoint &pos) {
     menu.addSeparator();
 
     const QString editLabel = allDirs
-                                  ? QStringLiteral("Editar metadatos del álbum / carpeta...")
-                                  : (single ? QStringLiteral("Editar metadatos...")
-                                            : QStringLiteral("Editar metadatos (%1 seleccionados)...").arg(sel.size()));
+                                  ? tr("Editar metadatos del álbum / carpeta...")
+                                  : (single ? tr("Editar metadatos...")
+                                            : tr("Editar metadatos (%1 seleccionados)...").arg(sel.size()));
     menu.addAction(themeIcon(QStringLiteral("document-edit")), editLabel,
                    this, &FolderBrowserWidget::editMetadataCurrentOrSelection);
 
     if (single && !sel.first().isLibraryRoot && !sel.first().isOffline) {
         menu.addAction(themeIcon(QStringLiteral("edit-rename")),
-                       QStringLiteral("Renombrar... (F2)"),
+                       tr("Renombrar... (F2)"),
                        this, &FolderBrowserWidget::renameSelectedItem);
     }
 
@@ -1178,7 +1183,7 @@ void FolderBrowserWidget::showContextMenu(const QPoint &pos) {
     if (!sel.first().isOffline) {
         const QString targetDir = sel.first().isDir ? sel.first().path : QFileInfo(sel.first().path).absolutePath();
         menu.addAction(themeIcon(QStringLiteral("system-file-manager"), QStyle::SP_DirOpenIcon),
-                       QStringLiteral("Abrir en el gestor de archivos del sistema"), this, [targetDir]() {
+                       tr("Abrir en el gestor de archivos del sistema"), this, [targetDir]() {
             QDesktopServices::openUrl(QUrl::fromLocalFile(targetDir));
         });
     }
@@ -1230,10 +1235,28 @@ void FolderBrowserWidget::keyPressEvent(QKeyEvent *event) {
     QWidget::keyPressEvent(event);
 }
 
+void FolderBrowserWidget::refreshThemeIcons() {
+    const QPalette pal = palette();
+    if (m_backBtn) m_backBtn->setIcon(themeIcon(QStringLiteral("go-previous"), QStyle::SP_ArrowBack, &pal));
+    if (m_forwardBtn) m_forwardBtn->setIcon(themeIcon(QStringLiteral("go-next"), QStyle::SP_ArrowForward, &pal));
+    if (m_upBtn) m_upBtn->setIcon(themeIcon(QStringLiteral("go-up"), QStyle::SP_ArrowUp, &pal));
+    if (m_homeBtn) m_homeBtn->setIcon(themeIcon(QStringLiteral("go-home"), QStyle::SP_DirHomeIcon, &pal));
+    if (m_iconsBtn) m_iconsBtn->setIcon(themeIcon(QStringLiteral("view-list-icons"), QStyle::SP_FileDialogListView, &pal));
+    if (m_compactBtn) m_compactBtn->setIcon(themeIcon(QStringLiteral("view-list-text"), QStyle::SP_FileDialogListView, &pal));
+    if (m_detailsBtn) m_detailsBtn->setIcon(themeIcon(QStringLiteral("view-list-details"), QStyle::SP_FileDialogListView, &pal));
+    if (m_playBtn) m_playBtn->setIcon(themeIcon(QStringLiteral("media-playback-start"), QStyle::SP_MediaPlay, &pal));
+    if (m_editTagsBtn) m_editTagsBtn->setIcon(themeIcon(QStringLiteral("document-edit"), QStyle::SP_FileDialogDetailedView, &pal));
+    if (m_refreshBtn) m_refreshBtn->setIcon(themeIcon(QStringLiteral("view-refresh"), QStyle::SP_BrowserReload, &pal));
+    if (m_openExternalBtn) m_openExternalBtn->setIcon(themeIcon(QStringLiteral("system-file-manager"), QStyle::SP_DirOpenIcon, &pal));
+}
+
 void FolderBrowserWidget::changeEvent(QEvent *event) {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+    if (event->type() == QEvent::FontChange ||
+        event->type() == QEvent::StyleChange ||
+        event->type() == QEvent::PaletteChange) {
         updateMetricsFromFont();
+        refreshThemeIcons();
         populateView();
     }
 }

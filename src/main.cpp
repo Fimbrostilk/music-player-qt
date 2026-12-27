@@ -9,10 +9,13 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #else
+#include "ui/AppearanceManager.h"
 #include "ui/MainWindow.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QFontDatabase>
 #include <QIcon>
 #endif
 
@@ -21,7 +24,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));
-    app.setApplicationVersion(QStringLiteral("1.5.0"));
+    app.setApplicationVersion(QStringLiteral("1.6.0"));
     app.setOrganizationName(QStringLiteral("music-player-qt"));
     app.setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
 
@@ -47,21 +50,47 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));
-    app.setApplicationVersion(QStringLiteral("1.5.0"));
+    app.setApplicationVersion(QStringLiteral("1.6.0"));
     app.setOrganizationName(QStringLiteral("music-player-qt"));
     app.setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
+
+    // Capture true native Qt style, palette & font BEFORE applying any user overrides
+    music::AppearanceManager::captureSystemDefaults();
+
+#ifdef Q_OS_WIN
+    // Load bundled Open Source fonts on Windows (default: 0xProto Nerd Font, also used for UI icons)
+    const QStringList bundledFontRes = {
+        QStringLiteral(":/fonts/0xProtoNerdFont-Regular.ttf"),
+        QStringLiteral(":/fonts/0xProtoNerdFont-Bold.ttf"),
+        QStringLiteral(":/fonts/JetBrainsMono-Regular.ttf"),
+        QStringLiteral(":/fonts/JetBrainsMono-Bold.ttf"),
+        QStringLiteral(":/fonts/FiraCode-Regular.ttf"),
+        QStringLiteral(":/fonts/FiraCode-Bold.ttf"),
+        QStringLiteral(":/fonts/IBMPlexMono-Regular.ttf"),
+        QStringLiteral(":/fonts/IBMPlexMono-Bold.ttf")
+    };
+    for (const QString &resPath : bundledFontRes) {
+        QFontDatabase::addApplicationFont(resPath);
+    }
+#endif
+
+    const music::AppearanceSettings appearance = music::AppearanceSettings::load();
+    music::AppearanceManager::installTranslator(app, appearance.language);
+    music::AppearanceManager::apply(appearance);
 
     qRegisterMetaType<music::Track>("music::Track");
     qRegisterMetaType<QList<music::Track>>("QList<music::Track>");
     qRegisterMetaType<music::RepeatMode>("music::RepeatMode");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Reproductor de música nativo en Qt6"));
+    parser.setApplicationDescription(
+        QCoreApplication::translate("main", "Reproductor de música nativo en Qt6"));
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument(QStringLiteral("files"),
-                                 QStringLiteral("Archivos de audio, carpetas o playlists M3U opcionales."),
-                                 QStringLiteral("[files...]"));
+    parser.addPositionalArgument(
+        QStringLiteral("files"),
+        QCoreApplication::translate("main", "Archivos de audio, carpetas o playlists M3U opcionales."),
+        QStringLiteral("[files...]"));
     parser.process(app);
 
     music::MainWindow window;

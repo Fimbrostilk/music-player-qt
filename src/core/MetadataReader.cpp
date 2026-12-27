@@ -1,6 +1,7 @@
 #include "core/MetadataReader.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -183,11 +184,11 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
                                         QString *errorOut) {
     const QFileInfo fi(filePath);
     if (!fi.exists() || !fi.isFile()) {
-        if (errorOut) *errorOut = QStringLiteral("El archivo no existe: %1").arg(filePath);
+        if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "El archivo no existe: %1").arg(filePath);
         return false;
     }
     if (!fi.isWritable()) {
-        if (errorOut) *errorOut = QStringLiteral("Sin permisos de escritura: %1").arg(filePath);
+        if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "Sin permisos de escritura: %1").arg(filePath);
         return false;
     }
 
@@ -201,7 +202,7 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
 #endif
 
     if (ref.isNull() || !ref.file() || !ref.tag()) {
-        if (errorOut) *errorOut = QStringLiteral("Formato no compatible para edición de etiquetas: %1").arg(fi.fileName());
+        if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "Formato no compatible para edición de etiquetas: %1").arg(fi.fileName());
         return false;
     }
 
@@ -249,7 +250,7 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
     } else if (!edit.replaceCoverPath.isEmpty()) {
         QFile imgFile(edit.replaceCoverPath);
         if (!imgFile.open(QIODevice::ReadOnly)) {
-            if (errorOut) *errorOut = QStringLiteral("No se pudo abrir la imagen de carátula: %1").arg(edit.replaceCoverPath);
+            if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "No se pudo abrir la imagen de carátula: %1").arg(edit.replaceCoverPath);
             return false;
         }
         QByteArray rawBytes = imgFile.readAll();
@@ -263,14 +264,14 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
             // Convert WebP/BMP/etc. into high-quality JPEG for broad audio tag compatibility
             QImage img;
             if (!img.loadFromData(rawBytes)) {
-                if (errorOut) *errorOut = QStringLiteral("Imagen de carátula no válida: %1").arg(edit.replaceCoverPath);
+                if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "Imagen de carátula no válida: %1").arg(edit.replaceCoverPath);
                 return false;
             }
             QByteArray jpegBytes;
             QBuffer buf(&jpegBytes);
             buf.open(QIODevice::WriteOnly);
             if (!img.save(&buf, "JPEG", 92)) {
-                if (errorOut) *errorOut = QStringLiteral("No se pudo codificar la carátula a JPEG.");
+                if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "No se pudo codificar la carátula a JPEG.");
                 return false;
             }
             rawBytes = jpegBytes;
@@ -278,7 +279,7 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
         }
 
         if (rawBytes.isEmpty()) {
-            if (errorOut) *errorOut = QStringLiteral("El archivo de carátula está vacío.");
+            if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "El archivo de carátula está vacío.");
             return false;
         }
 
@@ -292,7 +293,7 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
 #endif
 
     if (!ref.save()) {
-        if (errorOut) *errorOut = QStringLiteral("No se pudieron guardar los metadatos en: %1").arg(fi.fileName());
+        if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "No se pudieron guardar los metadatos en: %1").arg(fi.fileName());
         return false;
     }
 

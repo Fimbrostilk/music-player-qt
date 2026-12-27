@@ -1,85 +1,189 @@
 #include "core/PlayerController.h"
 #include "audio/LinuxHardwareProbe.h"
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-#include "audio/LinuxAudioEngine.h"
+#include "audio/WindowsHardwareProbe.h"
+#include "core/LibraryDatabase.h"
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+#include "audio/NativeAudioEngine.h"
 #endif
 
 #include <QAudioFormat>
+#include <QDir>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 
 namespace music {
 
 PlayerController::PlayerController(QObject *parent)
     : QObject(parent)
-    , m_player(new QMediaPlayer(this))
-    , m_audioOutput(new QAudioOutput(this))
     , m_mediaDevices(new QMediaDevices(this))
-    , m_engineSettings(AudioEngineSettings::load()) {
+    , m_engineSettings(AudioEngineSettings::load())
+    , m_cachedAudioDevice(QMediaDevices::defaultAudioOutput()) {
     qRegisterMetaType<AudioEngineSettings>("music::AudioEngineSettings");
     qRegisterMetaType<SignalPathInfo>("music::SignalPathInfo");
+    qRegisterMetaType<QAudioDevice>("QAudioDevice");
+    qRegisterMetaType<QMediaPlayer::PlaybackState>("QMediaPlayer::PlaybackState");
+    qRegisterMetaType<QMediaPlayer::MediaStatus>("QMediaPlayer::MediaStatus");
+    qRegisterMetaType<QMediaPlayer::Error>("QMediaPlayer::Error");
+    qRegisterMetaType<QVector<float>>("QVector<float>");
 
-    m_audioOutput->setVolume(m_volume);
-    m_player->setAudioOutput(m_audioOutput);
+    m_mediaWorker = new QObject();
+#ifndef Q_OS_ANDROID
+    m_mediaThread = new QThread(this);
+    m_mediaThread->setObjectName(QStringLiteral("QtMediaWorker"));
+    m_mediaWorker->moveToThread(m_mediaThread);
+    m_mediaThread->start();
+#else
+    m_mediaWorker->setParent(this);
+#endif
 
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    m_linuxEngine = new LinuxAudioEngine(this);
-    m_linuxEngine->setSettings(m_engineSettings);
-    m_linuxEngine->setVolume(m_volume);
-    m_linuxEngine->setMuted(m_muted);
+    dispatchMediaTask([this]() {
+        m_player = new QMediaPlayer(m_mediaWorker);
+        m_audioOutput = new QAudioOutput(m_mediaWorker);
+        m_audioOutput->setVolume(m_volume);
+        m_audioOutput->setMuted(m_muted);
+        m_player->setAudioOutput(m_audioOutput);
+        m_cachedAudioDevice = m_audioOutput->device();
 
-    connect(m_linuxEngine, &LinuxAudioEngine::playbackStateChanged,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        // Configure audio buffer tap for real-time spectrum/waveform visualizer
+        QAudioFormat tapFmt;
+        tapFmt.setSampleFormat(QAudioFormat::Float);
+        tapFmt.setChannelConfig(QAudioFormat::ChannelConfigMono);
+        tapFmt.setSampleRate(44100);
+        m_bufferOutput = new QAudioBufferOutput(tapFmt, m_mediaWorker);
+        m_player->setAudioBufferOutput(m_bufferOutput);
+
+        connect(m_bufferOutput, &QAudioBufferOutput::audioBufferReceived,
+                this, &PlayerController::onAudioBufferReceived, Qt::DirectConnection);
+#endif
+
+        connect(m_audioOutput, &QAudioOutput::deviceChanged, this, [this]() {
+            dispatchMediaTask([this]() {
+                const QAudioDevice dev = m_audioOutput ? m_audioOutput->device() : QAudioDevice();
+                QMetaObject::invokeMethod(this, [this, dev]() {
+                    m_cachedAudioDevice = dev;
+                    emit audioDeviceChanged(dev);
+                }, Qt::QueuedConnection);
+            });
+        }, Qt::QueuedConnection);
+
+        connect(m_player, &QMediaPlayer::playbackStateChanged,
+                this, [this](QMediaPlayer::PlaybackState st) {
+            m_cachedPlaybackState = st;
+            if (!isUsingLinuxAudioEngine()) emit playbackStateChanged(st);
+        }, Qt::QueuedConnection);
+        connect(m_player, &QMediaPlayer::positionChanged,
+                this, [this](qint64 pos) {
+            m_cachedPositionMs = pos;
+            if (!isUsingLinuxAudioEngine()) emit positionChanged(pos);
+        }, Qt::QueuedConnection);
+        connect(m_player, &QMediaPlayer::durationChanged,
+                this, [this](qint64 dur) {
+            m_cachedDurationMs = dur;
+            if (!isUsingLinuxAudioEngine()) emit durationChanged(dur);
+        }, Qt::QueuedConnection);
+        connect(m_player, &QMediaPlayer::mediaStatusChanged,
+                this, &PlayerController::onMediaStatusChanged, Qt::QueuedConnection);
+        connect(m_player, &QMediaPlayer::errorOccurred,
+                this, [this](QMediaPlayer::Error, const QString &errorString) {
+            if (!isUsingLinuxAudioEngine() && !errorString.isEmpty()) {
+                emit mediaLoadingChanged(false);
+                emit playbackError(errorString);
+            }
+        }, Qt::QueuedConnection);
+
+        connect(m_audioOutput, &QAudioOutput::volumeChanged,
+                this, [this](float v) {
+            if (!isUsingLinuxAudioEngine()) {
+                m_volume = v;
+                emit volumeChanged(v);
+            }
+        }, Qt::QueuedConnection);
+        connect(m_audioOutput, &QAudioOutput::mutedChanged,
+                this, [this](bool m) {
+            if (!isUsingLinuxAudioEngine()) {
+                m_muted = m;
+                emit mutedChanged(m);
+            }
+        }, Qt::QueuedConnection);
+    }, true);
+
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    m_nativeEngine = new NativeAudioEngine(this);
+    m_nativeEngine->setSettings(m_engineSettings);
+    m_nativeEngine->setVolume(m_volume);
+    m_nativeEngine->setMuted(m_muted);
+
+    connect(m_nativeEngine, &NativeAudioEngine::playbackStateChanged,
             this, [this](QMediaPlayer::PlaybackState st) {
-        if (isUsingLinuxAudioEngine()) {
+        if (isUsingNativeAudioEngine()) {
             if (st == QMediaPlayer::PlayingState) {
                 syncVolumeFromHardware();
             }
             emit playbackStateChanged(st);
         }
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::positionChanged,
+    connect(m_nativeEngine, &NativeAudioEngine::positionChanged,
             this, [this](qint64 pos) {
-        if (isUsingLinuxAudioEngine()) emit positionChanged(pos);
+        if (isUsingNativeAudioEngine()) emit positionChanged(pos);
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::durationChanged,
+    connect(m_nativeEngine, &NativeAudioEngine::durationChanged,
             this, [this](qint64 dur) {
-        if (isUsingLinuxAudioEngine()) emit durationChanged(dur);
+        if (isUsingNativeAudioEngine()) emit durationChanged(dur);
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::endOfMedia,
+    connect(m_nativeEngine, &NativeAudioEngine::endOfMedia,
             this, [this]() {
-        if (isUsingLinuxAudioEngine()) handleLinuxEndOfMedia();
+        if (isUsingNativeAudioEngine()) handleNativeEndOfMedia();
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::gaplessTransitioned,
+    connect(m_nativeEngine, &NativeAudioEngine::gaplessTransitioned,
             this, [this](const QString &newFilePath) {
-        if (isUsingLinuxAudioEngine()) handleLinuxGaplessTransition(newFilePath);
+        if (isUsingNativeAudioEngine()) handleNativeGaplessTransition(newFilePath);
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::audioSamplesReady,
+    connect(m_nativeEngine, &NativeAudioEngine::audioSamplesReady,
             this, [this](const QVector<float> &samples, int sr) {
-        if (isUsingLinuxAudioEngine()) emit audioSamplesReady(samples, sr);
+        if (isUsingNativeAudioEngine()) emit audioSamplesReady(samples, sr);
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::signalPathChanged,
+    connect(m_nativeEngine, &NativeAudioEngine::signalPathChanged,
             this, [this](const SignalPathInfo &info) {
-        if (isUsingLinuxAudioEngine()) emit signalPathChanged(info);
+        if (isUsingNativeAudioEngine()) emit signalPathChanged(info);
     });
-    connect(m_linuxEngine, &LinuxAudioEngine::errorOccurred,
+    connect(m_nativeEngine, &NativeAudioEngine::mediaLoadingChanged,
+            this, [this](bool loading) {
+        if (isUsingNativeAudioEngine()) emit mediaLoadingChanged(loading);
+    });
+    connect(m_nativeEngine, &NativeAudioEngine::errorOccurred,
             this, [this](const QString &msg) {
-        if (isUsingLinuxAudioEngine() && !msg.isEmpty()) emit playbackError(msg);
+        if (isUsingNativeAudioEngine() && !msg.isEmpty()) emit playbackError(msg);
     });
 #else
     m_engineSettings.backend = AudioBackendType::QtMultimedia;
 #endif
 
-    connect(m_audioOutput, &QAudioOutput::deviceChanged, this, [this]() {
-        emit audioDeviceChanged(m_audioOutput->device());
+#ifdef HAVE_WINDOWS_AUDIO_ENGINE
+    m_wasapiWatcher = new WindowsEndpointWatcher(this);
+    connect(m_wasapiWatcher, &WindowsEndpointWatcher::endpointsChanged, this, [this]() {
+        emit audioDevicesChanged();
+        if (isUsingNativeAudioEngine()) {
+            refreshSignalPath();
+        }
     });
+    connect(m_wasapiWatcher, &WindowsEndpointWatcher::defaultEndpointChanged, this, [this](const QString &) {
+        if (isUsingNativeAudioEngine() && m_engineSettings.wasapiDeviceId.isEmpty()) {
+            refreshSignalPath();
+        }
+    });
+#endif
+
     connect(m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this]() {
         const auto outputs = QMediaDevices::audioOutputs();
-        const QByteArray curId = m_audioOutput->device().id();
+        const QByteArray curId = m_cachedAudioDevice.id();
         bool stillPresent = false;
         for (const auto &d : outputs) {
             if (d.id() == curId) {
@@ -88,69 +192,61 @@ PlayerController::PlayerController(QObject *parent)
             }
         }
         if (!stillPresent && !outputs.isEmpty()) {
-            m_audioOutput->setDevice(QMediaDevices::defaultAudioOutput());
+            setAudioDevice(QMediaDevices::defaultAudioOutput());
         }
         emit audioDevicesChanged();
-        emit audioDeviceChanged(m_audioOutput->device());
-    });
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    // Configure audio buffer tap for real-time spectrum/waveform visualizer
-    QAudioFormat tapFmt;
-    tapFmt.setSampleFormat(QAudioFormat::Float);
-    tapFmt.setChannelConfig(QAudioFormat::ChannelConfigMono);
-    tapFmt.setSampleRate(44100);
-    m_bufferOutput = new QAudioBufferOutput(tapFmt, this);
-    m_player->setAudioBufferOutput(m_bufferOutput);
-
-    connect(m_bufferOutput, &QAudioBufferOutput::audioBufferReceived,
-            this, &PlayerController::onAudioBufferReceived);
-#endif
-
-    connect(m_player, &QMediaPlayer::playbackStateChanged,
-            this, [this](QMediaPlayer::PlaybackState st) {
-        if (!isUsingLinuxAudioEngine()) emit playbackStateChanged(st);
-    });
-    connect(m_player, &QMediaPlayer::positionChanged,
-            this, [this](qint64 pos) {
-        if (!isUsingLinuxAudioEngine()) emit positionChanged(pos);
-    });
-    connect(m_player, &QMediaPlayer::durationChanged,
-            this, [this](qint64 dur) {
-        if (!isUsingLinuxAudioEngine()) emit durationChanged(dur);
-    });
-    connect(m_player, &QMediaPlayer::mediaStatusChanged,
-            this, &PlayerController::onMediaStatusChanged);
-    connect(m_player, &QMediaPlayer::errorOccurred,
-            this, [this](QMediaPlayer::Error, const QString &errorString) {
-        if (!isUsingLinuxAudioEngine() && !errorString.isEmpty()) {
-            emit playbackError(errorString);
-        }
-    });
-
-    connect(m_audioOutput, &QAudioOutput::volumeChanged,
-            this, [this](float v) {
-        if (!isUsingLinuxAudioEngine()) {
-            m_volume = v;
-            emit volumeChanged(v);
-        }
-    });
-    connect(m_audioOutput, &QAudioOutput::mutedChanged,
-            this, [this](bool m) {
-        if (!isUsingLinuxAudioEngine()) {
-            m_muted = m;
-            emit mutedChanged(m);
-        }
+        emit audioDeviceChanged(m_cachedAudioDevice);
     });
 }
 
 PlayerController::~PlayerController() {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (m_linuxEngine) {
-        m_linuxEngine->stop();
+    m_loadGeneration.fetch_add(1);
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (m_nativeEngine) {
+        m_nativeEngine->stop();
     }
 #endif
-    m_player->stop();
+    if (m_mediaWorker) {
+        dispatchMediaTask([this]() {
+            if (m_player) {
+                m_player->stop();
+                m_player->setSource(QUrl());
+            }
+            if (m_mediaThread) {
+                delete m_mediaWorker;
+                m_mediaWorker = nullptr;
+                m_player = nullptr;
+                m_audioOutput = nullptr;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+                m_bufferOutput = nullptr;
+#endif
+            }
+        }, true);
+    }
+    if (m_mediaThread) {
+        m_mediaThread->quit();
+        m_mediaThread->wait();
+    }
+}
+
+void PlayerController::dispatchMediaTask(std::function<void()> task, bool blocking) {
+    if (!m_mediaWorker) return;
+    if (!m_mediaThread || QThread::currentThread() == m_mediaWorker->thread()) {
+        task();
+        return;
+    }
+    QMetaObject::invokeMethod(
+        m_mediaWorker,
+        std::move(task),
+        blocking ? Qt::BlockingQueuedConnection : Qt::QueuedConnection);
+}
+
+bool PlayerController::isNativeAudioEngineAvailable() {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    return true;
+#else
+    return false;
+#endif
 }
 
 bool PlayerController::isLinuxAudioEngineAvailable() {
@@ -161,58 +257,61 @@ bool PlayerController::isLinuxAudioEngineAvailable() {
 #endif
 }
 
-bool PlayerController::isUsingLinuxAudioEngine() const {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    return m_linuxEngine != nullptr && m_engineSettings.backend != AudioBackendType::QtMultimedia;
+bool PlayerController::isWindowsAudioEngineAvailable() {
+#ifdef HAVE_WINDOWS_AUDIO_ENGINE
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PlayerController::isUsingNativeAudioEngine() const {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    return m_nativeEngine != nullptr && m_engineSettings.backend != AudioBackendType::QtMultimedia;
 #else
     return false;
 #endif
 }
 
 void PlayerController::setAudioEngineSettings(const AudioEngineSettings &settings) {
-    const bool wasUsingLinux = isUsingLinuxAudioEngine();
+    const bool wasUsingNative = isUsingNativeAudioEngine();
     const bool wasPlaying = isPlaying();
     const qint64 curPos = positionMs();
 
     m_engineSettings = settings;
-#ifndef HAVE_LINUX_AUDIO_ENGINE
+#ifndef HAVE_NATIVE_AUDIO_ENGINE
     m_engineSettings.backend = AudioBackendType::QtMultimedia;
 #endif
     m_engineSettings.save();
 
-    const bool nowUsingLinux = isUsingLinuxAudioEngine();
+    const bool nowUsingNative = isUsingNativeAudioEngine();
 
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (m_linuxEngine) {
-        if (wasUsingLinux && !nowUsingLinux) {
-            m_linuxEngine->stop();
-        } else if (!wasUsingLinux && nowUsingLinux) {
-            m_player->stop();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (m_nativeEngine) {
+        if (wasUsingNative && !nowUsingNative) {
+            m_nativeEngine->stop();
+        } else if (!wasUsingNative && nowUsingNative) {
+            m_loadGeneration.fetch_add(1);
+            dispatchMediaTask([this]() {
+                if (m_player) m_player->stop();
+            });
+            m_cachedPlaybackState = QMediaPlayer::StoppedState;
         }
-        m_linuxEngine->setSettings(m_engineSettings);
+        m_nativeEngine->setSettings(m_engineSettings);
 
-        // If switching into Hardware ALSA volume mode, sync slider with hardware mixer level
-        if (nowUsingLinux && m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
-            const int cardIdx = resolveHardwareMixerCardIndex();
-            if (cardIdx >= 0) {
-                if (auto hwVol = LinuxHardwareProbe::readAlsaMixerVolume(cardIdx)) {
-                    m_volume = *hwVol;
-                    emit volumeChanged(m_volume);
-                }
-            }
-        } else if (nowUsingLinux) {
-            m_linuxEngine->setVolume(m_volume);
-            m_linuxEngine->setMuted(m_muted);
+        // If switching into Hardware mixer mode, sync slider with hardware/endpoint volume
+        if (nowUsingNative && m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+            syncVolumeFromHardware();
+        } else if (nowUsingNative) {
+            m_nativeEngine->setVolume(m_volume);
+            m_nativeEngine->setMuted(m_muted);
         }
     }
 #endif
 
-    if (wasUsingLinux != nowUsingLinux && wasPlaying && currentTrack().has_value()) {
-        loadCurrentIndex(true);
-        if (curPos > 0) {
-            seek(curPos);
-        }
-    } else if (nowUsingLinux) {
+    if (wasUsingNative != nowUsingNative && wasPlaying && currentTrack().has_value()) {
+        loadCurrentIndex(true, curPos > 0 ? curPos : -1);
+    } else if (nowUsingNative) {
         syncNextGaplessTrack();
     }
 
@@ -221,21 +320,21 @@ void PlayerController::setAudioEngineSettings(const AudioEngineSettings &setting
 }
 
 SignalPathInfo PlayerController::signalPath() const {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        return m_linuxEngine->signalPath();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        return m_nativeEngine->signalPath();
     }
 #endif
     SignalPathInfo info;
     info.backendName = QStringLiteral("Qt Multimedia");
-    info.outputDeviceName = m_audioOutput ? m_audioOutput->device().description() : QString();
+    info.outputDeviceName = m_cachedAudioDevice.isNull() ? QString() : m_cachedAudioDevice.description();
     if (const auto t = currentTrack()) {
         info.sourceCodec = t->formatBadge();
         info.sourceSampleRate = t->sampleRate;
         info.sourceBitrateKbps = t->bitrate;
     }
-    if (m_audioOutput && !m_audioOutput->device().isNull()) {
-        const auto pref = m_audioOutput->device().preferredFormat();
+    if (!m_cachedAudioDevice.isNull()) {
+        const auto pref = m_cachedAudioDevice.preferredFormat();
         info.outputSampleRate = pref.sampleRate();
         info.outputFormat = sampleFormatName(pref.sampleFormat());
     }
@@ -243,9 +342,9 @@ SignalPathInfo PlayerController::signalPath() const {
 }
 
 void PlayerController::refreshSignalPath() {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        m_linuxEngine->refreshLiveHardwareInfo();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        m_nativeEngine->refreshLiveHardwareInfo();
         return;
     }
 #endif
@@ -254,8 +353,8 @@ void PlayerController::refreshSignalPath() {
 
 int PlayerController::resolveHardwareMixerCardIndex() const {
 #ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (m_linuxEngine) {
-        const int liveCard = m_linuxEngine->activeAlsaCardIndex();
+    if (m_nativeEngine) {
+        const int liveCard = m_nativeEngine->activeAlsaCardIndex();
         if (liveCard >= 0) {
             return liveCard;
         }
@@ -274,39 +373,46 @@ int PlayerController::resolveHardwareMixerCardIndex() const {
 }
 
 bool PlayerController::syncVolumeFromHardware() {
+    if (!isUsingNativeAudioEngine() ||
+        m_engineSettings.volumeControlMode != VolumeControlMode::HardwareAlsa) {
+        return false;
+    }
 #ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() &&
-        m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
-        const int cardIdx = resolveHardwareMixerCardIndex();
-        if (cardIdx >= 0) {
-            if (const auto hwVol = LinuxHardwareProbe::readAlsaMixerVolume(cardIdx)) {
-                m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
-                emit volumeChanged(m_volume);
-                return true;
-            }
+    const int cardIdx = resolveHardwareMixerCardIndex();
+    if (cardIdx >= 0) {
+        if (const auto hwVol = LinuxHardwareProbe::readAlsaMixerVolume(cardIdx)) {
+            m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
+            emit volumeChanged(m_volume);
+            return true;
         }
+    }
+#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
+    if (const auto hwVol = WindowsHardwareProbe::readEndpointVolume(m_engineSettings.wasapiDeviceId)) {
+        m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
+        emit volumeChanged(m_volume);
+        return true;
     }
 #endif
     return false;
 }
 
 void PlayerController::syncNextGaplessTrack() {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (!m_linuxEngine || !isUsingLinuxAudioEngine()) return;
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (!m_nativeEngine || !isUsingNativeAudioEngine()) return;
     if (!m_engineSettings.gaplessPlayback) {
-        m_linuxEngine->setNextTrackFile(QString());
+        m_nativeEngine->setNextTrackFile(QString());
         return;
     }
     const int nxt = nextIndex();
     if (nxt >= 0 && nxt < m_queue.size()) {
-        m_linuxEngine->setNextTrackFile(m_queue[nxt].filePath);
+        m_nativeEngine->setNextTrackFile(m_queue[nxt].filePath);
     } else {
-        m_linuxEngine->setNextTrackFile(QString());
+        m_nativeEngine->setNextTrackFile(QString());
     }
 #endif
 }
 
-void PlayerController::handleLinuxEndOfMedia() {
+void PlayerController::handleNativeEndOfMedia() {
     if (m_repeatMode == RepeatMode::RepeatOne && m_currentIndex >= 0) {
         loadCurrentIndex(true);
     } else {
@@ -314,16 +420,16 @@ void PlayerController::handleLinuxEndOfMedia() {
     }
 }
 
-void PlayerController::handleLinuxGaplessTransition(const QString &newFilePath) {
+void PlayerController::handleNativeGaplessTransition(const QString &newFilePath) {
     const int nxt = nextIndex();
-    if (nxt >= 0 && nxt < m_queue.size() && m_queue[nxt].filePath == newFilePath) {
+    if (nxt >= 0 && nxt < m_queue.size() && LibraryDatabase::pathsEqual(m_queue[nxt].filePath, newFilePath)) {
         m_currentIndex = nxt;
         if (m_shuffle && !m_shuffleOrder.isEmpty()) {
             m_shufflePos = m_shuffleOrder.indexOf(m_currentIndex);
         }
     } else {
         for (int i = 0; i < m_queue.size(); ++i) {
-            if (m_queue[i].filePath == newFilePath) {
+            if (LibraryDatabase::pathsEqual(m_queue[i].filePath, newFilePath)) {
                 m_currentIndex = i;
                 if (m_shuffle && !m_shuffleOrder.isEmpty()) {
                     m_shufflePos = m_shuffleOrder.indexOf(i);
@@ -495,7 +601,7 @@ void PlayerController::updateTrackMetadata(const Track &updated) {
     bool changed = false;
     for (int i = 0; i < m_queue.size(); ++i) {
         if ((updated.id > 0 && m_queue[i].id == updated.id) ||
-            m_queue[i].filePath == updated.filePath) {
+            LibraryDatabase::pathsEqual(m_queue[i].filePath, updated.filePath)) {
             m_queue[i] = updated;
             changed = true;
             if (i == m_currentIndex) {
@@ -508,6 +614,95 @@ void PlayerController::updateTrackMetadata(const Track &updated) {
     }
 }
 
+void PlayerController::updateRenamedPaths(const QString &oldPath, const QString &newPath) {
+    const QString cleanOld = QDir::cleanPath(oldPath);
+    const QString cleanNew = QDir::cleanPath(newPath);
+    if (cleanOld.isEmpty() || cleanNew.isEmpty()) return;
+
+    bool changed = false;
+    for (int i = 0; i < m_queue.size(); ++i) {
+        const QString fp = QDir::cleanPath(m_queue[i].filePath);
+        const QString cp = QDir::cleanPath(m_queue[i].coverPath);
+        bool itemChanged = false;
+        if (LibraryDatabase::pathsEqual(fp, cleanOld)) {
+            m_queue[i].filePath = cleanNew;
+            itemChanged = true;
+        } else if (LibraryDatabase::isPathUnderFolder(fp, cleanOld)) {
+            m_queue[i].filePath = cleanNew + fp.mid(cleanOld.size());
+            itemChanged = true;
+        }
+        if (!cp.isEmpty()) {
+            if (LibraryDatabase::pathsEqual(cp, cleanOld)) {
+                m_queue[i].coverPath = cleanNew;
+                itemChanged = true;
+            } else if (LibraryDatabase::isPathUnderFolder(cp, cleanOld)) {
+                m_queue[i].coverPath = cleanNew + cp.mid(cleanOld.size());
+                itemChanged = true;
+            }
+        }
+        if (itemChanged) {
+            changed = true;
+            if (i == m_currentIndex) {
+                emit currentTrackChanged(m_queue[i], m_currentIndex);
+            }
+        }
+    }
+    if (changed) {
+        emit queueChanged();
+    }
+}
+
+PlayerController::SuspendedMediaState PlayerController::suspendMediaForFileOperation(const QStringList &targetPaths) {
+    SuspendedMediaState state;
+    const auto cur = currentTrack();
+    if (!cur.has_value() || targetPaths.isEmpty()) {
+        return state;
+    }
+
+    bool affectsCurrent = false;
+    for (const QString &p : targetPaths) {
+        if (LibraryDatabase::pathsEqual(cur->filePath, p) ||
+            LibraryDatabase::isPathUnderFolder(cur->filePath, p)) {
+            affectsCurrent = true;
+            break;
+        }
+    }
+    if (!affectsCurrent) {
+        return state;
+    }
+
+    state.wasActive = true;
+    state.wasPlaying = isPlaying();
+    state.positionMs = positionMs();
+    state.queueIndex = m_currentIndex;
+
+    m_loadGeneration.fetch_add(1);
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        m_nativeEngine->stopAndWaitForFileRelease();
+        return state;
+    }
+#endif
+    // Synchronously release the file handle in QMediaPlayer (critical on Windows before TagLib/rename)
+    dispatchMediaTask([this]() {
+        if (m_player) {
+            m_player->stop();
+            m_player->setSource(QUrl());
+        }
+    }, true);
+    m_sourceLoaded = false;
+    m_cachedPlaybackState = QMediaPlayer::StoppedState;
+    return state;
+}
+
+void PlayerController::resumeMediaAfterFileOperation(const SuspendedMediaState &state) {
+    if (!state.wasActive || m_currentIndex != state.queueIndex ||
+        m_currentIndex < 0 || m_currentIndex >= m_queue.size()) {
+        return;
+    }
+    loadCurrentIndex(state.wasPlaying, state.positionMs);
+}
+
 std::optional<Track> PlayerController::currentTrack() const {
     if (m_currentIndex >= 0 && m_currentIndex < m_queue.size()) {
         return m_queue[m_currentIndex];
@@ -516,12 +711,12 @@ std::optional<Track> PlayerController::currentTrack() const {
 }
 
 QMediaPlayer::PlaybackState PlayerController::playbackState() const {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        return m_linuxEngine->playbackState();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        return m_nativeEngine->playbackState();
     }
 #endif
-    return m_player->playbackState();
+    return m_cachedPlaybackState;
 }
 
 bool PlayerController::isPlaying() const {
@@ -529,24 +724,23 @@ bool PlayerController::isPlaying() const {
 }
 
 qint64 PlayerController::positionMs() const {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        return m_linuxEngine->position();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        return m_nativeEngine->position();
     }
 #endif
-    return m_player->position();
+    return m_cachedPositionMs;
 }
 
 qint64 PlayerController::durationMs() const {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        const qint64 d = m_linuxEngine->duration();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        const qint64 d = m_nativeEngine->duration();
         if (d > 0) return d;
     } else
 #endif
     {
-        const qint64 d = m_player->duration();
-        if (d > 0) return d;
+        if (m_cachedDurationMs > 0) return m_cachedDurationMs;
     }
     if (const auto t = currentTrack()) {
         return t->durationMs;
@@ -571,7 +765,7 @@ bool PlayerController::canGoPrevious() const {
 }
 
 QAudioDevice PlayerController::audioDevice() const {
-    return m_audioOutput->device();
+    return m_cachedAudioDevice;
 }
 
 QList<QAudioDevice> PlayerController::availableAudioDevices() const {
@@ -580,8 +774,13 @@ QList<QAudioDevice> PlayerController::availableAudioDevices() const {
 
 bool PlayerController::setAudioDevice(const QAudioDevice &device) {
     if (device.isNull()) return false;
-    m_audioOutput->setDevice(device);
-    emit audioDeviceChanged(m_audioOutput->device());
+    m_cachedAudioDevice = device;
+    dispatchMediaTask([this, device]() {
+        if (m_audioOutput) {
+            m_audioOutput->setDevice(device);
+        }
+    });
+    emit audioDeviceChanged(m_cachedAudioDevice);
     return true;
 }
 
@@ -603,7 +802,7 @@ QString PlayerController::sampleFormatName(QAudioFormat::SampleFormat fmt) {
         case QAudioFormat::Int16: return QStringLiteral("PCM 16-bit");
         case QAudioFormat::Int32: return QStringLiteral("PCM 32-bit");
         case QAudioFormat::Float: return QStringLiteral("Float 32-bit");
-        default: return QStringLiteral("Desconocido");
+        default: return tr("Desconocido");
     }
 }
 
@@ -614,31 +813,35 @@ void PlayerController::play() {
         loadCurrentIndex(true);
         return;
     }
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        if (m_linuxEngine->playbackState() == QMediaPlayer::PausedState) {
-            m_linuxEngine->play();
-        } else if (m_linuxEngine->playbackState() == QMediaPlayer::StoppedState) {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        if (m_nativeEngine->playbackState() == QMediaPlayer::PausedState) {
+            m_nativeEngine->play();
+        } else if (m_nativeEngine->playbackState() == QMediaPlayer::StoppedState) {
             loadCurrentIndex(true);
         }
         return;
     }
 #endif
-    if (m_player->source().isEmpty()) {
+    if (!m_sourceLoaded) {
         loadCurrentIndex(true);
         return;
     }
-    m_player->play();
+    dispatchMediaTask([this]() {
+        if (m_player) m_player->play();
+    });
 }
 
 void PlayerController::pause() {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        m_linuxEngine->pause();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        m_nativeEngine->pause();
         return;
     }
 #endif
-    m_player->pause();
+    dispatchMediaTask([this]() {
+        if (m_player) m_player->pause();
+    });
 }
 
 void PlayerController::togglePlayPause() {
@@ -650,12 +853,17 @@ void PlayerController::togglePlayPause() {
 }
 
 void PlayerController::stop() {
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (m_linuxEngine) {
-        m_linuxEngine->stop();
+    m_loadGeneration.fetch_add(1);
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (m_nativeEngine) {
+        m_nativeEngine->stop();
     }
 #endif
-    m_player->stop();
+    dispatchMediaTask([this]() {
+        if (m_player) m_player->stop();
+    });
+    m_cachedPlaybackState = QMediaPlayer::StoppedState;
+    emit mediaLoadingChanged(false);
 }
 
 void PlayerController::next() {
@@ -694,14 +902,17 @@ void PlayerController::previous() {
 void PlayerController::seek(qint64 positionMs) {
     const qint64 dur = durationMs();
     const qint64 clamped = dur > 0 ? std::clamp<qint64>(positionMs, 0, dur) : std::max<qint64>(0, positionMs);
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        m_linuxEngine->seek(clamped);
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        m_nativeEngine->seek(clamped);
         emit seeked(clamped);
         return;
     }
 #endif
-    m_player->setPosition(clamped);
+    m_cachedPositionMs = clamped;
+    dispatchMediaTask([this, clamped]() {
+        if (m_player) m_player->setPosition(clamped);
+    });
     emit seeked(clamped);
 }
 
@@ -712,65 +923,87 @@ void PlayerController::setVolume(float volume) {
     // Raising volume above 0 automatically unmutes (essential for MPRIS2 / KDE Media Player wheel control)
     if (clamped > 0.001f && m_muted) {
         m_muted = false;
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-        if (isUsingLinuxAudioEngine() && m_linuxEngine) {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+        if (isUsingNativeAudioEngine() && m_nativeEngine) {
             if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
                 const int cardIdx = resolveHardwareMixerCardIndex();
                 if (cardIdx >= 0) {
                     LinuxHardwareProbe::setAlsaMixerMute(cardIdx, false);
                 }
+#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
+                WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, false);
+#endif
             }
-            m_linuxEngine->setMuted(false);
+            m_nativeEngine->setMuted(false);
         } else
 #endif
         {
-            m_audioOutput->setMuted(false);
+            dispatchMediaTask([this]() {
+                if (m_audioOutput) m_audioOutput->setMuted(false);
+            });
         }
         emit mutedChanged(false);
     }
 
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
         if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
-            const int cardIdx = resolveHardwareMixerCardIndex();
             bool hwOk = false;
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+            const int cardIdx = resolveHardwareMixerCardIndex();
             if (cardIdx >= 0) {
                 hwOk = LinuxHardwareProbe::setAlsaMixerVolume(cardIdx, clamped);
                 if (hwOk) {
-                    // Ensure 0% truly silences DACs whose minimum hardware step is non-zero, and unmute > 0%
                     LinuxHardwareProbe::setAlsaMixerMute(cardIdx, clamped <= 0.0001f);
                 }
             }
-            m_linuxEngine->setVolume(hwOk ? 1.0f : clamped);
+#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
+            hwOk = WindowsHardwareProbe::setEndpointVolume(m_engineSettings.wasapiDeviceId, clamped);
+            if (hwOk) {
+                WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, clamped <= 0.0001f);
+            }
+#endif
+            m_nativeEngine->setVolume(hwOk ? 1.0f : clamped);
         } else {
-            m_linuxEngine->setVolume(clamped);
+            m_nativeEngine->setVolume(clamped);
         }
         emit volumeChanged(clamped);
         return;
     }
 #endif
-    m_audioOutput->setVolume(clamped);
+    dispatchMediaTask([this, clamped]() {
+        if (m_audioOutput) m_audioOutput->setVolume(clamped);
+    });
+    emit volumeChanged(clamped);
 }
 
 void PlayerController::setMuted(bool muted) {
     m_muted = muted;
 
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
         if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
             const int cardIdx = resolveHardwareMixerCardIndex();
             if (cardIdx >= 0) {
                 LinuxHardwareProbe::setAlsaMixerMute(cardIdx, muted);
             }
-            m_linuxEngine->setMuted(false);
+#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
+            WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, muted);
+#endif
+            m_nativeEngine->setMuted(false);
         } else {
-            m_linuxEngine->setMuted(muted);
+            m_nativeEngine->setMuted(muted);
         }
         emit mutedChanged(muted);
         return;
     }
 #endif
-    m_audioOutput->setMuted(muted);
+    dispatchMediaTask([this, muted]() {
+        if (m_audioOutput) m_audioOutput->setMuted(muted);
+    });
+    emit mutedChanged(muted);
 }
 
 void PlayerController::setShuffle(bool enabled) {
@@ -801,28 +1034,27 @@ void PlayerController::cycleRepeatMode() {
     }
 }
 
-void PlayerController::loadCurrentIndex(bool autoPlay) {
+void PlayerController::loadCurrentIndex(bool autoPlay, qint64 seekAfterLoadMs) {
     if (m_currentIndex < 0 || m_currentIndex >= m_queue.size()) {
+        m_loadGeneration.fetch_add(1);
+        m_sourceLoaded = false;
+        emit mediaLoadingChanged(false);
         emit currentTrackChanged(std::nullopt, -1);
         syncNextGaplessTrack();
         return;
     }
-    const Track &track = m_queue[m_currentIndex];
+    const Track track = m_queue[m_currentIndex];
+    const uint64_t gen = m_loadGeneration.fetch_add(1) + 1;
 
-    if (autoPlay && !QFileInfo::exists(track.filePath)) {
-        stop();
-        emit currentTrackChanged(track, m_currentIndex);
-        emit playbackError(
-            QStringLiteral("Archivo no accesible (¿carpeta de biblioteca desconectada?): %1").arg(track.filePath));
-        return;
-    }
-
-#ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (isUsingLinuxAudioEngine() && m_linuxEngine) {
-        m_player->stop();
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    if (isUsingNativeAudioEngine() && m_nativeEngine) {
+        dispatchMediaTask([this]() {
+            if (m_player) m_player->stop();
+        });
         emit currentTrackChanged(track, m_currentIndex);
         if (autoPlay) {
-            m_linuxEngine->loadAndPlay(track.filePath);
+            // Non-blocking: NativeAudioEngine opens FFmpeg on its dedicated worker thread
+            m_nativeEngine->loadAndPlay(track.filePath, seekAfterLoadMs > 0 ? seekAfterLoadMs : 0);
             emit trackStartedPlaying(track);
         }
         syncNextGaplessTrack();
@@ -830,12 +1062,60 @@ void PlayerController::loadCurrentIndex(bool autoPlay) {
     }
 #endif
 
-    m_player->setSource(QUrl::fromLocalFile(track.filePath));
+    m_cachedPositionMs = (seekAfterLoadMs > 0) ? seekAfterLoadMs : 0;
+    m_cachedDurationMs = track.durationMs;
+    m_sourceLoaded = true;
     emit currentTrackChanged(track, m_currentIndex);
     if (autoPlay) {
-        m_player->play();
-        emit trackStartedPlaying(track);
+        emit mediaLoadingChanged(true);
     }
+
+    // Run filesystem access + FFmpeg/WMF media probing OFF the GUI thread so slow USB/WSL/network
+    // filesystems never freeze the interface.
+    dispatchMediaTask([this, track, autoPlay, seekAfterLoadMs, gen]() {
+        if (gen != m_loadGeneration.load() || !m_player) {
+            return;
+        }
+        if (autoPlay && !QFileInfo::exists(track.filePath)) {
+            m_player->stop();
+            QMetaObject::invokeMethod(this, [this, track, gen]() {
+                if (gen != m_loadGeneration.load()) return;
+                m_sourceLoaded = false;
+                m_cachedPlaybackState = QMediaPlayer::StoppedState;
+                emit mediaLoadingChanged(false);
+                emit playbackError(
+                    tr("Archivo no accesible (¿carpeta de biblioteca desconectada?): %1").arg(track.filePath));
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        if (gen != m_loadGeneration.load()) {
+            return;
+        }
+
+        m_player->setSource(QUrl::fromLocalFile(track.filePath));
+        if (gen != m_loadGeneration.load()) {
+            m_player->stop();
+            return;
+        }
+
+        if (seekAfterLoadMs > 0) {
+            m_player->setPosition(seekAfterLoadMs);
+        }
+        if (autoPlay) {
+            m_player->play();
+            QMetaObject::invokeMethod(this, [this, track, gen]() {
+                if (gen != m_loadGeneration.load()) return;
+                emit mediaLoadingChanged(false);
+                emit trackStartedPlaying(track);
+            }, Qt::QueuedConnection);
+        } else {
+            QMetaObject::invokeMethod(this, [this, gen]() {
+                if (gen != m_loadGeneration.load()) return;
+                emit mediaLoadingChanged(false);
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 void PlayerController::rebuildShuffleOrder(int anchorIndex) {
@@ -912,10 +1192,20 @@ int PlayerController::previousIndex() const {
 
 void PlayerController::onMediaStatusChanged(QMediaPlayer::MediaStatus status) {
     if (isUsingLinuxAudioEngine()) return;
+    if (status == QMediaPlayer::LoadingMedia || status == QMediaPlayer::BufferingMedia) {
+        emit mediaLoadingChanged(true);
+    } else if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia ||
+               status == QMediaPlayer::InvalidMedia || status == QMediaPlayer::NoMedia) {
+        emit mediaLoadingChanged(false);
+    }
     if (status == QMediaPlayer::EndOfMedia) {
         if (m_repeatMode == RepeatMode::RepeatOne && m_currentIndex >= 0) {
-            m_player->setPosition(0);
-            m_player->play();
+            dispatchMediaTask([this]() {
+                if (m_player) {
+                    m_player->setPosition(0);
+                    m_player->play();
+                }
+            });
         } else {
             next();
         }

@@ -1,0 +1,17 @@
+Open Source Fonts bundled for Windows UI & Icons (all licensed under SIL Open Font License 1.1):
+
+1. 0xProto Nerd Font (Default UI font & icon glyph font on Windows)
+   - Upstream: https://github.com/0xType/0xProto & https://github.com/ryanoasis/nerd-fonts
+   - License: SIL Open Font License 1.1 (OFL-1.1)
+
+2. JetBrains Mono
+   - Upstream: https://github.com/JetBrains/JetBrainsMono
+   - License: SIL Open Font License 1.1 (OFL-1.1)
+
+3. Fira Code
+   - Upstream: https://github.com/tonsky/FiraCode
+   - License: SIL Open Font License 1.1 (OFL-1.1)
+
+4. IBM Plex Mono
+   - Upstream: https://github.com/IBM/plex
+   - License: SIL Open Font License 1.1 (OFL-1.1)

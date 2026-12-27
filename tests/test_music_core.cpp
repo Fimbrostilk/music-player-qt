@@ -3,7 +3,8 @@
 #include "audio/AudioConfig.h"
 #include "audio/AudioDsp.h"
 #include "audio/LinuxHardwareProbe.h"
-#ifdef HAVE_LINUX_AUDIO_ENGINE
+#include "audio/WindowsHardwareProbe.h"
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
 #include "audio/FfmpegDecoder.h"
 #endif
 #include "core/LibraryDatabase.h"
@@ -13,6 +14,7 @@
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -20,6 +22,7 @@
 #include <QImage>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTranslator>
 #include <QtTest/QtTest>
 #include <cmath>
 #include <cstdint>
@@ -737,9 +740,41 @@ void TestMusicCore::testLinuxHardwareProbeParsers() {
     QCOMPARE(pwRates, (QList<int>{44100, 48000, 88200, 96000, 176400, 192000}));
 }
 
+void TestMusicCore::testWindowsWasapiHelpers() {
+    // Pure cross-platform sample rate negotiation & PCM label helpers
+    const QList<int> dacRates = {44100, 48000, 96000, 192000, 384000};
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(44100, dacRates), 44100);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(96000, dacRates), 96000);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(88200, dacRates), 96000);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(22050, dacRates), 44100);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(32000, dacRates), 96000); // exact 3x integer multiple
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(40000, dacRates), 44100); // nearest higher non-multiple
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(768000, dacRates), 384000);
+
+    const QList<int> ratesWith88k = {44100, 48000, 88200, 96000, 176400, 192000};
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(44100, ratesWith88k), 44100);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(88200, ratesWith88k), 88200);
+    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(22050, ratesWith88k), 44100);
+
+    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 32, true), QStringLiteral("F32_LE"));
+    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 32, false), QStringLiteral("S32_LE"));
+    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 24, false), QStringLiteral("S24_IN_32"));
+    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(24, 24, false), QStringLiteral("S24_3LE"));
+    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(16, 16, false), QStringLiteral("S16_LE"));
+
+#ifdef HAVE_WINDOWS_AUDIO_ENGINE
+    // Live WASAPI enumeration smoke test on Windows (should never crash even without hardware audio)
+    const auto devs = WindowsHardwareProbe::enumerateDevices(false);
+    for (const auto &d : devs) {
+        QVERIFY(!d.id.isEmpty());
+        QVERIFY(!d.friendlyName.isEmpty());
+    }
+#endif
+}
+
 void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
-#ifndef HAVE_LINUX_AUDIO_ENGINE
-    QSKIP("Native Linux FFmpeg/PipeWire/ALSA engine not enabled on this platform");
+#ifndef HAVE_NATIVE_AUDIO_ENGINE
+    QSKIP("Native FFmpeg/SoXR audio engine not enabled on this platform");
 #else
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
@@ -810,6 +845,86 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
     // 0.25s at 96 kHz ~= 24000 frames
     QVERIFY(resampledFrames > 23500 && resampledFrames < 24500);
 #endif
+}
+
+void TestMusicCore::testAsyncPortableSyncAndPathHelpers() {
+    // Verify drive-root & cross-platform path helpers
+    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("M:/Artist/Song.flac"), QStringLiteral("M:/")));
+    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb/a.flac"), QStringLiteral("/mnt/usb")));
+    QVERIFY(!LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb2/a.flac"), QStringLiteral("/mnt/usb")));
+#ifdef Q_OS_WIN
+    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("m:/Artist/Song.flac"), QStringLiteral("M:/")));
+    QVERIFY(LibraryDatabase::pathsEqual(QStringLiteral("C:/Music/A.flac"), QStringLiteral("c:/music/a.flac")));
+#endif
+
+    // Verify async portable DB sync flushes cleanly without blocking
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString libDir = tempDir.filePath(QStringLiteral("music"));
+    QVERIFY(QDir().mkpath(libDir));
+    const QString trackFile = libDir + QStringLiteral("/song.mp3");
+    {
+        QFile f(trackFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("dummy");
+    }
+
+    LibraryDatabase db;
+    QVERIFY(db.open(tempDir.filePath(QStringLiteral("async_test.db"))));
+    db.setAsyncPortableSync(true);
+    QVERIFY(db.addLibraryFolder(libDir));
+
+    Track t;
+    t.filePath = trackFile;
+    t.title = QStringLiteral("Async Track");
+    t.lastModified = QFileInfo(trackFile).lastModified().toSecsSinceEpoch();
+    const qint64 tid = db.upsertTrack(t);
+    QVERIFY(tid > 0);
+    QVERIFY(db.savePortableDatabase(libDir));
+
+    QVERIFY(db.setFavorite(tid, true));
+    QVERIFY(db.incrementPlayCount(tid));
+    db.flushPendingPortableSync();
+
+    // Import into a second DB to confirm async portable writes landed on disk
+    LibraryDatabase db2;
+    QVERIFY(db2.open(tempDir.filePath(QStringLiteral("verify_test.db"))));
+    QVERIFY(db2.addLibraryFolder(libDir));
+    QCOMPARE(db2.importPortableDatabase(libDir), 1);
+    const auto imported = db2.trackByPath(trackFile);
+    QVERIFY(imported.has_value());
+    QVERIFY(imported->favorite);
+    QCOMPARE(imported->playCount, 1);
+
+    // Verify PlayerController path rename & media suspension helper
+    PlayerController ctrl;
+    Track qTrack = *imported;
+    ctrl.setQueue({qTrack}, 0);
+    const auto suspended = ctrl.suspendMediaForFileOperation({libDir});
+    QVERIFY(suspended.wasActive);
+    const QString renamedFile = libDir + QStringLiteral("/song_renamed.mp3");
+    ctrl.updateRenamedPaths(trackFile, renamedFile);
+    QVERIFY(ctrl.currentTrack().has_value());
+    QCOMPARE(ctrl.currentTrack()->filePath, QDir::cleanPath(renamedFile));
+}
+
+void TestMusicCore::testEnglishTranslationCatalog() {
+    QTranslator translator;
+    QVERIFY(translator.load(QStringLiteral(":/i18n/music-player-qt_en.qm")));
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+
+    Track emptyTrack;
+    emptyTrack.filePath = QStringLiteral("/music/test.flac");
+    QCOMPARE(emptyTrack.displayArtist(), QStringLiteral("Unknown Artist"));
+    QCOMPARE(emptyTrack.displayAlbum(), QStringLiteral("Unknown Album"));
+    QCOMPARE(PlayerController::sampleFormatName(QAudioFormat::Unknown), QStringLiteral("Unknown"));
+    QCOMPARE(QCoreApplication::translate("music::MainWindow", "Todas las canciones"), QStringLiteral("All Songs"));
+    QCOMPARE(QCoreApplication::translate("music::MainWindow", "Apariencia..."), QStringLiteral("Appearance..."));
+    QCOMPARE(QCoreApplication::translate("music::MainWindow", "Color de acento:"), QStringLiteral("Accent color:"));
+    QCOMPARE(QCoreApplication::translate("music::FolderBrowserWidget", "Bibliotecas"), QStringLiteral("Libraries"));
+    QCOMPARE(QCoreApplication::translate("AppearanceManager", "Púrpura"), QStringLiteral("Purple"));
+
+    QCoreApplication::removeTranslator(&translator);
 }
 
 QTEST_MAIN(TestMusicCore)

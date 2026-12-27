@@ -2,6 +2,7 @@
 
 #include "audio/AudioConfig.h"
 #include "audio/AudioDsp.h"
+#include "audio/AudioOutputSink.h"
 #include "audio/FfmpegDecoder.h"
 
 #include <QMediaPlayer>
@@ -18,12 +19,18 @@
 
 namespace music {
 
-class LinuxAudioEngine : public QObject {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+class AlsaCardReservation;
+#endif
+
+// Unified native audiophile audio engine shared across Linux (PipeWire Native + ALSA Direct)
+// and Windows (WASAPI Shared + WASAPI Exclusive), powered by FFmpeg + SoXR VHQ 28-bit + 64-bit AudioDsp.
+class NativeAudioEngine : public QObject {
     Q_OBJECT
 
 public:
-    explicit LinuxAudioEngine(QObject *parent = nullptr);
-    ~LinuxAudioEngine() override;
+    explicit NativeAudioEngine(QObject *parent = nullptr);
+    ~NativeAudioEngine() override;
 
     void setSettings(const AudioEngineSettings &settings);
     AudioEngineSettings settings() const;
@@ -31,11 +38,12 @@ public:
     void setVolume(float linear01);
     void setMuted(bool muted);
 
-    void loadAndPlay(const QString &filePath);
+    void loadAndPlay(const QString &filePath, qint64 startMs = 0);
     void setNextTrackFile(const QString &filePath);
     void play();
     void pause();
     void stop();
+    void stopAndWaitForFileRelease();
     void seek(qint64 positionMs);
     void refreshLiveHardwareInfo();
 
@@ -53,6 +61,7 @@ signals:
     void gaplessTransitioned(const QString &newFilePath);
     void audioSamplesReady(const QVector<float> &monoSamples, int sampleRate);
     void signalPathChanged(const SignalPathInfo &info);
+    void mediaLoadingChanged(bool loading);
     void errorOccurred(const QString &message);
 
 private:
@@ -74,28 +83,26 @@ private:
         AudioEngineSettings settings;
     };
 
-    class OutputSink;
-    class PipeWireOutput;
-    class AlsaDirectOutput;
-    class AlsaCardReservation;
-
     void workerLoop();
     void enqueueCommand(Command cmd);
     bool openTrackInternal(const QString &filePath, qint64 startMs = 0);
     bool openOutputForDecoder(FfmpegDecoder &decoder);
-    void closeOutput(bool releaseAlsaReservation = true);
+    void closeOutput(bool releaseExclusiveReservation = true);
     void tryPreloadNextTrack();
     bool performGaplessSwap();
     void updateDspParameters(const FfmpegDecoder *decoder);
-    void publishSignalPath(bool queryKernelHw);
+    void publishSignalPath(bool queryHardware);
     void setState(QMediaPlayer::PlaybackState newState);
+    bool isExclusiveBackend(AudioBackendType backend) const;
 
     // Synchronization
     mutable std::mutex m_cmdMutex;
     std::condition_variable m_cmdCv;
+    std::condition_variable m_syncCv;
     std::deque<Command> m_commands;
     std::atomic<bool> m_abortWait{false};
     std::atomic<bool> m_running{true};
+    bool m_filesReleased = true;
 
     // Shared observable state
     mutable QMutex m_stateMutex;
@@ -120,8 +127,10 @@ private:
     bool m_nextPreloadAttempted = false;
 
     AudioDsp m_dsp;
+#ifdef HAVE_LINUX_AUDIO_ENGINE
     std::unique_ptr<AlsaCardReservation> m_alsaReservation;
-    std::unique_ptr<OutputSink> m_output;
+#endif
+    std::unique_ptr<AudioOutputSink> m_output;
     int m_activeSampleRate = 0;
     int m_activeChannels = 2;
     bool m_useBitExactInt32 = false;

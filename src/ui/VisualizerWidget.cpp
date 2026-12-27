@@ -58,7 +58,7 @@ VisualizerWidget::VisualizerWidget(QWidget *parent)
     setMinimumHeight(96);
     setMaximumHeight(160);
     setCursor(Qt::PointingHandCursor);
-    setToolTip(QStringLiteral("Haz clic para cambiar modo: Espectro / Forma de onda / Combinado"));
+    setToolTip(tr("Haz clic para cambiar modo: Espectro / Forma de onda / Combinado"));
 
     m_timer->setInterval(33); // ~30 FPS smooth animation
     connect(m_timer, &QTimer::timeout, this, &VisualizerWidget::onAnimationTick);
@@ -217,9 +217,9 @@ void VisualizerWidget::paintEvent(QPaintEvent *) {
     // Mode label hint at bottom-right
     QString modeText;
     switch (m_mode) {
-        case Mode::Spectrum: modeText = QStringLiteral("Espectro"); break;
-        case Mode::Waveform: modeText = QStringLiteral("Forma de onda"); break;
-        case Mode::Combined: modeText = QStringLiteral("Espectro + Onda"); break;
+        case Mode::Spectrum: modeText = tr("Espectro"); break;
+        case Mode::Waveform: modeText = tr("Forma de onda"); break;
+        case Mode::Combined: modeText = tr("Espectro + Onda"); break;
     }
     QColor subtleText = palette().color(QPalette::Text);
     subtleText.setAlpha(130);

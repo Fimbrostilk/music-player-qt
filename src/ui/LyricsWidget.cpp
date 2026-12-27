@@ -21,13 +21,13 @@ LyricsWidget::LyricsWidget(QWidget *parent)
     layout->setSpacing(6);
 
     auto *topRow = new QHBoxLayout();
-    m_headerLabel = new MarqueeLabel(QStringLiteral("Letras"), this);
+    m_headerLabel = new MarqueeLabel(tr("Letras"), this);
     {
         QFont f = m_headerLabel->font();
         f.setBold(true);
         m_headerLabel->setFont(f);
     }
-    m_loadBtn = new QPushButton(QStringLiteral("Cargar .lrc..."), this);
+    m_loadBtn = new QPushButton(tr("Cargar .lrc..."), this);
     connect(m_loadBtn, &QPushButton::clicked, this, &LyricsWidget::loadCustomLrcRequested);
     topRow->addWidget(m_headerLabel, 1);
     topRow->addWidget(m_loadBtn);
@@ -37,9 +37,9 @@ LyricsWidget::LyricsWidget(QWidget *parent)
 
     // Page 0: Empty state
     m_emptyLabel = new QLabel(
-        QStringLiteral("No se encontraron letras para esta canción.\n\n"
-                       "Coloca un archivo .lrc o .txt con el mismo nombre\n"
-                       "junto al archivo de audio, o pulsa «Cargar .lrc...»."),
+        tr("No se encontraron letras para esta canción.\n\n"
+           "Coloca un archivo .lrc o .txt con el mismo nombre\n"
+           "junto al archivo de audio, o pulsa «Cargar .lrc...»."),
         m_stack);
     m_emptyLabel->setAlignment(Qt::AlignCenter);
     m_emptyLabel->setWordWrap(true);
@@ -76,9 +76,9 @@ void LyricsWidget::setLyrics(const LyricsData &data, const QString &trackTitle) 
     m_plainView->clear();
 
     if (!trackTitle.isEmpty()) {
-        m_headerLabel->setText(QStringLiteral("Letras — %1").arg(trackTitle));
+        m_headerLabel->setText(tr("Letras — %1").arg(trackTitle));
     } else {
-        m_headerLabel->setText(QStringLiteral("Letras"));
+        m_headerLabel->setText(tr("Letras"));
     }
 
     if (data.isEmpty()) {
@@ -92,7 +92,7 @@ void LyricsWidget::setLyrics(const LyricsData &data, const QString &trackTitle) 
                 line.text.isEmpty() ? QStringLiteral("♪") : line.text, m_syncedList);
             item->setTextAlignment(Qt::AlignCenter);
             item->setData(Qt::UserRole, line.timeMs);
-            item->setToolTip(QStringLiteral("Saltar a %1").arg(formatDurationMs(line.timeMs)));
+            item->setToolTip(tr("Saltar a %1").arg(formatDurationMs(line.timeMs)));
         }
         m_stack->setCurrentIndex(1);
     } else {
@@ -147,7 +147,7 @@ void LyricsWidget::clear() {
     m_activeIndex = -1;
     m_syncedList->clear();
     m_plainView->clear();
-    m_headerLabel->setText(QStringLiteral("Letras"));
+    m_headerLabel->setText(tr("Letras"));
     m_stack->setCurrentIndex(0);
 }
 
