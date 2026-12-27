@@ -5,6 +5,9 @@
 #ifdef HAVE_MPRIS
 #include "core/MprisAdaptor.h"
 #endif
+#ifdef HAVE_WINDOWS_SMTC
+#include "core/WindowsSmtcAdaptor.h"
+#endif
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
@@ -14,6 +17,7 @@
 #include <QDropEvent>
 #include <QEvent>
 #include <QMainWindow>
+#include <QShowEvent>
 #include <QSystemTrayIcon>
 #include <cstdint>
 
@@ -49,6 +53,7 @@ public:
     void openPaths(const QStringList &paths);
 
 protected:
+    void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -163,6 +168,9 @@ private:
     PlayerController *m_player = nullptr;
 #ifdef HAVE_MPRIS
     MprisService *m_mpris = nullptr;
+#endif
+#ifdef HAVE_WINDOWS_SMTC
+    WindowsSmtcService *m_smtc = nullptr;
 #endif
     QSystemTrayIcon *m_trayIcon = nullptr;
 

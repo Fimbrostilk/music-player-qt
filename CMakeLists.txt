@@ -17,6 +17,7 @@ else()
 endif()
 
 set(ENABLE_MPRIS OFF)
+set(ENABLE_WINDOWS_SMTC OFF)
 set(ENABLE_LINUX_AUDIO_ENGINE OFF)
 set(ENABLE_WINDOWS_AUDIO_ENGINE OFF)
 set(ENABLE_NATIVE_AUDIO_ENGINE OFF)
@@ -45,6 +46,7 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
         endif()
     endif()
 elseif(WIN32)
+    set(ENABLE_WINDOWS_SMTC ON)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(WINDOWS_FFMPEG QUIET IMPORTED_TARGET
@@ -127,6 +129,13 @@ if(ENABLE_MPRIS)
     )
 endif()
 
+if(ENABLE_WINDOWS_SMTC)
+    list(APPEND MUSIC_CORE_SOURCES
+        src/core/WindowsSmtcAdaptor.h
+        src/core/WindowsSmtcAdaptor.cpp
+    )
+endif()
+
 # Core library (shared between Desktop GUI, Android QML GUI, and unit tests)
 add_library(music_core STATIC ${MUSIC_CORE_SOURCES})
 
@@ -146,6 +155,18 @@ target_link_libraries(music_core PUBLIC
 if(ENABLE_MPRIS)
     target_link_libraries(music_core PUBLIC Qt6::DBus)
     target_compile_definitions(music_core PUBLIC HAVE_MPRIS=1)
+endif()
+
+if(ENABLE_WINDOWS_SMTC)
+    target_link_libraries(music_core PUBLIC
+        runtimeobject
+        shcore
+        shlwapi
+        shell32
+        ole32
+        uuid
+    )
+    target_compile_definitions(music_core PUBLIC HAVE_WINDOWS_SMTC=1)
 endif()
 
 if(ENABLE_NATIVE_AUDIO_ENGINE)

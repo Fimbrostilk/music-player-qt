@@ -30,6 +30,7 @@ Definido en `CMakeLists.txt`.
   - `LyricsParser.h/.cpp`: parser de `.lrc` sincronizados (con `[offset:]` y múltiples marcas de tiempo por línea) y texto plano.
   - `PlayerController.h/.cpp`: cola, shuffle, repeat, volumen/mute, selección de dispositivo y puente transparente entre `LinuxAudioEngine` (cuando `HAVE_LINUX_AUDIO_ENGINE` está definido y el backend no es `QtMultimedia`) y `QMediaPlayer` (Windows, Android y respaldo).
   - `MprisAdaptor.h/.cpp`: integración MPRIS2 (`Qt6::DBus`) para KDE Plasma y pantalla de bloqueo, incluyendo control bidireccional de `Volume` sincronizado con mezclador hardware ALSA y estado de silencio (`muted`), más `xesam:albumArtist`.
+  - `WindowsSmtcAdaptor.h/.cpp`: integración nativa Windows 10/11 SMTC (`SystemMediaTransportControls` vía WinRT/COM ABI + `AppUserModelID`) para mostrar título, artista, álbum, carátula asíncrona, barra de progreso/seek, shuffle/repeat y controles de reproducción en el Centro de Control y pantalla de bloqueo de Windows 11.
 - `src/audio/` (**Motor audiófilo nativo unificado Linux + Windows**):
   - `AudioConfig.h/.cpp`: `AudioEngineSettings` (`PipeWireNative`, `AlsaDirect`, `WasapiShared`, `WasapiExclusive`, `QtMultimedia`), `EqualizerSettings`, `AlsaCardInfo`, `PipeWireSinkInfo`, `WasapiDeviceInfo`, `SignalPathInfo`.
   - `AudioOutputSink.h`: interfaz común de salida PCM (`PipeWireOutput`, `AlsaDirectOutput`, `WasapiOutput`).

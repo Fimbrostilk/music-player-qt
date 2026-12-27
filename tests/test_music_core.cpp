@@ -848,13 +848,16 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
 }
 
 void TestMusicCore::testAsyncPortableSyncAndPathHelpers() {
-    // Verify drive-root & cross-platform path helpers
+    // Verify drive-root / POSIX-root & cross-platform path helpers
+#ifdef Q_OS_WIN
     QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("M:/Artist/Song.flac"), QStringLiteral("M:/")));
+    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("m:/Artist/Song.flac"), QStringLiteral("M:/")));
+    QVERIFY(!LibraryDatabase::isPathUnderFolder(QStringLiteral("N:/Artist/Song.flac"), QStringLiteral("M:/")));
+    QVERIFY(LibraryDatabase::pathsEqual(QStringLiteral("C:/Music/A.flac"), QStringLiteral("c:/music/a.flac")));
+#else
+    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("/Artist/Song.flac"), QStringLiteral("/")));
     QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb/a.flac"), QStringLiteral("/mnt/usb")));
     QVERIFY(!LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb2/a.flac"), QStringLiteral("/mnt/usb")));
-#ifdef Q_OS_WIN
-    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("m:/Artist/Song.flac"), QStringLiteral("M:/")));
-    QVERIFY(LibraryDatabase::pathsEqual(QStringLiteral("C:/Music/A.flac"), QStringLiteral("c:/music/a.flac")));
 #endif
 
     // Verify async portable DB sync flushes cleanly without blocking

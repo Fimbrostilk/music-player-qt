@@ -157,6 +157,9 @@ MainWindow::MainWindow(QWidget *parent)
 #ifdef HAVE_MPRIS
     , m_mpris(new MprisService(m_player, this))
 #endif
+#ifdef HAVE_WINDOWS_SMTC
+    , m_smtc(new WindowsSmtcService(m_player, this))
+#endif
 {
     setWindowTitle(QStringLiteral("Music Player Qt"));
     setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
@@ -271,10 +274,26 @@ MainWindow::~MainWindow() {
     m_scanner->cancel();
 }
 
+void MainWindow::showEvent(QShowEvent *event) {
+    QMainWindow::showEvent(event);
+#ifdef HAVE_WINDOWS_SMTC
+    if (m_smtc && !m_smtc->isRegistered()) {
+        if (m_smtc->attachToWindow(static_cast<quintptr>(winId()))) {
+            statusBar()->showMessage(tr("Listo • Integrado con el Centro de Control de Windows"), 4000);
+        }
+    }
+#endif
+}
+
 void MainWindow::closeEvent(QCloseEvent *event) {
     saveSettings();
     m_scanner->cancel();
     m_player->stop();
+#ifdef HAVE_WINDOWS_SMTC
+    if (m_smtc) {
+        m_smtc->detach();
+    }
+#endif
     if (m_trayIcon) {
         m_trayIcon->hide();
     }

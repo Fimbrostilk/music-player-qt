@@ -17,6 +17,13 @@
 #include <QCoreApplication>
 #include <QFontDatabase>
 #include <QIcon>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 #endif
 
 int main(int argc, char *argv[]) {
@@ -47,6 +54,11 @@ int main(int argc, char *argv[]) {
 
     return app.exec();
 #else
+#ifdef Q_OS_WIN
+    // Register explicit AppUserModelID so Windows 11 Control Center / SMTC & taskbar
+    // associate media controls with Music Player Qt's Start Menu shortcut & icon.
+    SetCurrentProcessExplicitAppUserModelID(L"Fimbrostilk.MusicPlayerQt");
+#endif
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));

@@ -542,6 +542,10 @@ next to the audio file, or click &quot;Load .lrc...&quot;.</translation>
         <translation>Ready • MPRIS2 active (KDE integrated)</translation>
     </message>
     <message>
+        <source>Listo • Integrado con el Centro de Control de Windows</source>
+        <translation>Ready • Integrated with Windows Control Center</translation>
+    </message>
+    <message>
         <source>Listo</source>
         <translation>Ready</translation>
     </message>
