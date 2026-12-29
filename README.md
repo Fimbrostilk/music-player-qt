@@ -1,52 +1,128 @@
 # Music Player Qt
 
-Reproductor de música nativo en **C++20 y Qt 6**, para **Linux** (Qt Widgets + KDE Plasma / MPRIS2), **Windows** (Qt Widgets portable) y **Android 7.0+** (Qt Quick / QML táctil + servicio en segundo plano).
+[![Release](https://img.shields.io/github/v/release/Fimbrostilk/music-player-qt?style=flat-square&color=8e5ce6)](https://github.com/Fimbrostilk/music-player-qt/releases)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square)](https://en.cppreference.com/w/cpp/20)
+[![Qt 6](https://img.shields.io/badge/Qt-6-41CD52?style=flat-square)](https://www.qt.io/)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-3daee9?style=flat-square)](https://github.com/Fimbrostilk/music-player-qt/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-![Music Player Qt en KDE Plasma — Vista detallada de álbumes y salida Bit-Perfect](screenshots/music-player-qt-1.png)
+A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for **Linux** (KDE Plasma native) and **Windows** (portable).
 
-![Motor de audio, DAC y Ruta de señal en vivo (Signal Path)](screenshots/music-player-qt-2.png)
+Built with zero Electron overhead, a unified native **Bit-Perfect** audio engine (**PipeWire / ALSA Direct** on Linux, **WASAPI Shared & Exclusive** on Windows), a **portable self-contained library database** that travels with your drives, a **Dolphin-style folder browser**, a built-in **TagLib 2 batch metadata editor**, synced `.lrc` lyrics, live FFT visualizer, and popular **KDE Plasma themes**.
 
-## Descarga (Releases)
+![Music Player Qt — Albums view, Now Playing & live FFT Spectrum + Wave visualizer](screenshots/windows-main-2.png)
 
-Descarga la última versión lista para usar desde la sección [Releases](https://github.com/Fimbrostilk/music-player-qt/releases):
+---
 
-- **Linux (`x86_64`)**: `music-player-qt-vX.Y.Z-linux-x86_64.AppImage` (`chmod +x` y ejecutar).
-- **Windows (`x64`)**: `music-player-qt-vX.Y.Z-windows-x64.zip` (descomprimir y ejecutar `music-player-qt.exe`).
-- **Android 7.0+ (`arm64-v8a`, API 24+)**: `music-player-qt-vX.Y.Z-android7-arm64-v8a.apk` (compatible desde Android 7.0 Nougat en dispositivos como el Samsung Galaxy S6 Edge).
+## What Makes Music Player Qt Special
 
-## Funcionalidades
+- **True Cross-Platform Audiophile Engine (Linux & Windows)** — Native **PipeWire**, **ALSA Direct (`hw:X,Y`)**, **WASAPI Shared**, and **WASAPI Exclusive** backends powered by **FFmpeg + SoXR VHQ (28-bit)** and a **64-bit double-precision DSP** (10-band IIR biquad EQ, ReplayGain, soft limiter, and sample-accurate Gapless playback).
+- **Verified Bit-Perfect & Live Signal Path** — Inspect every stage of your audio chain in real time, from source codec and bit depth to resampling/DSP state and actual hardware DAC parameters (`/proc/asound` on Linux, live WASAPI endpoint probing on Windows).
+- **Portable Library Database (`.music-player-qt.db`)** — Every library folder keeps its own portable SQLite database with relative paths, favorites, play counts, playlists, and deduplicated cover art. Plug your external drive or USB stick into another PC (even across **Linux ↔ Windows**) and your library loads instantly—no re-scanning required.
+- **Dolphin-Style Folder Browser & TagLib 2 Metadata Editor** — Browse by *All Songs*, *Artists*, *Albums*, *Favorites*, or an integrated **Dolphin-inspired Folder Browser** (clickable breadcrumbs, *Icons / Compact / Detailed* views, cover-art folder thumbnails, and DB-synced renaming), plus single & batch tag/cover art editing.
+- **Popular KDE Plasma Themes & Native Integration** — Keeps native Qt/KDE styling and icons untouched on Linux by default, while offering built-in **Breeze Dark/Light**, **Catppuccin Mocha/Latte**, **Nordic**, **Dracula**, **Sweet**, **Gruvbox Dark**, and **Tokyo Night** themes, WCAG-contrasting custom accent colors, bundled Open Source fonts on Windows (**0xProto Nerd Font**, *JetBrains Mono*, *Fira Code*, *IBM Plex Mono*), and full **English / Español** support.
 
-- **Biblioteca musical en SQLite** con escaneo recursivo en segundo plano (solo reindexa archivos nuevos o modificados).
-- **Lectura rápida de metadatos y carátulas con TagLib 2**: soporte para MP3, FLAC, Opus, OGG, M4A/AAC, WAV, WavPack, WMA, APE y AIFF, incluyendo extracción y caché de carátulas incrustadas (con respaldo en `cover.jpg` / `folder.jpg`).
-- **Navegación cómoda**: vistas por *Todas las canciones*, *Artistas*, *Álbumes* (modos *Iconos*, *Compacta* y *Detallada* de una sola línea al estilo Dolphin), *Favoritos* y buscador instantáneo.
-- **Motor de audio audiófilo nativo unificado para Linux y Windows** (*Reproducción → Motor de audio, DAC y Ecualizador...*):
-  - **Linux — PipeWire Nativo (`libpipewire-0.3`) y ALSA Directo Exclusivo (`hw:X,Y`)**: frecuencia nativa dinámica (`44.1–384 kHz`), reserva D-Bus `ReserveDevice1` y monitoreo en vivo de `/proc/asound`.
-  - **Windows — WASAPI Compartido y WASAPI Exclusivo**: acceso directo al DAC sin mezclador de Windows (Event-driven con prioridad *Pro Audio* MMCSS y respaldo automático Push), detección de conexión/desconexión USB en vivo (`IMMNotificationClient`), sondeo real de formatos/frecuencias nativas del DAC y control de volumen Endpoint/Hardware (`IAudioEndpointVolume`).
-  - **Modo Bit-Perfect**: pipeline PCM entero (`S32_LE` / `S24_IN_32` / `S24_3LE` / `S16_LE`) con bypass automático de EQ, ReplayGain y volumen por software.
-  - **Reproducción Gapless**: transición continua muestra-a-muestra sin pausas entre pistas consecutivas.
-  - **Ecualizador gráfico de 10 bandas (64-bit IIR biquad)** con 9 preajustes, preamplificador, limitador suave y **ReplayGain** (Track / Album + protección de picos).
-  - **Resampling de alta precisión** seleccionable (**SoXR VHQ 28-bit**, FFmpeg Alta, Rápida) y **Ruta de señal en vivo (Signal Path)** con verificación de estado *Bit-Perfect*.
-- **Playlists y cola de reproducción**: crear/renombrar/eliminar playlists, importar y exportar `.m3u` / `.m3u8` (escritorio), reordenar cola y guardar cola como playlist.
-- **Integración con el sistema, apariencia e idiomas**:
-  - **Linux**: MPRIS2 (`Qt6DBus`) para controles multimedia de KDE Plasma, atajos de teclado y pantalla de bloqueo; respeta el tema, acento y tipografía nativos de Qt/KDE por defecto, con diálogo *Ver → Apariencia...* para elegir entre el tema del sistema o temas populares de KDE Plasma (**Breeze Dark/Light**, **Catppuccin Mocha/Latte**, **Nordic**, **Dracula**, **Sweet**, **Gruvbox Dark**, **Tokyo Night**), además de color de acento, tipografía y barras de desplazamiento.
-  - **Windows**: motor audiófilo nativo WASAPI + respaldo `Qt6Multimedia`, integración nativa con el **Centro de Control de Windows 11**, pantalla de bloqueo y teclas multimedia (**SMTC** con título, artista, álbum, carátula y línea de tiempo), fuentes Open Source embebidas (**0xProto Nerd Font** por defecto para interfaz e íconos, más *JetBrains Mono*, *Fira Code* e *IBM Plex Mono*) y todos los temas populares de KDE Plasma y color de acento personalizable desde *Ver → Apariencia...*.
-  - **Idiomas**: **Español** e **English** (detección automática del sistema o cambio manual desde *Ver → Idioma / Language* o *Ver → Apariencia...*).
-  - **Android 7.0+**: `ForegroundService` + `MediaSession` + notificación `MediaStyle` con carátula, pausa automática al desconectar auriculares y reproducción con pantalla apagada (`WakeLock`).
-- **Letras sincronizadas (`.lrc`)**: desplazamiento automático siguiendo la canción, toque/clic en cualquier línea para saltar a ese instante, soporte para letras incrustadas o `.txt`.
-- **Visualizador FFT en vivo**: analizador de espectro con picos, forma de onda (osciloscopio) y modo combinado (en escritorio vía `QAudioBufferOutput` y en Android vía `android.media.audiofx.Visualizer` + FFT C++).
+---
 
-## Compilación en Escritorio (Linux / Windows)
+## Screenshots
+
+### All Songs & Synced `.lrc` Lyrics
+![All Songs view with real-time synced .lrc lyrics](screenshots/windows-main-1.png)
+
+### Audiophile Audio Engine, DAC Probing & Live Signal Path
+| Live Signal Path & DAC Capabilities | 10-Band 64-bit Equalizer & ReplayGain |
+| :---: | :---: |
+| ![Live Signal Path & WASAPI DAC capabilities](screenshots/windows-signal-path.png) | ![10-Band 64-bit Graphic Equalizer & ReplayGain](screenshots/equalizer.png) |
+
+### Dolphin-Style Folder Browser & Batch Metadata Editor
+![Dolphin-style Library Folder Browser](screenshots/folder-browser.png)
+
+| Built-in TagLib 2 Batch Metadata Editor | Appearance, KDE Plasma Themes & Fonts |
+| :---: | :---: |
+| ![Built-in TagLib 2 Batch Metadata & Cover Art Editor](screenshots/metadata-editor.png) | ![Appearance, KDE Plasma themes, accent color & font settings](screenshots/appearance-themes.png) |
+
+---
+
+## Platform Feature Matrix
+
+| Feature | Linux (`x86_64`) | Windows (`x64`) |
+| :--- | :---: | :---: |
+| Native UI | Qt 6 Widgets (KDE Plasma native) | Qt 6 Widgets (portable, bundled Open Source fonts) |
+| Native Audiophile Engine | PipeWire + ALSA Direct (`hw:X,Y`) | WASAPI Shared + WASAPI Exclusive |
+| Bit-Perfect Integer PCM | `S32_LE` / `S24_3LE` / `S24_LE` / `S16_LE` | `S32_LE` / `S24_IN_32` / `S24_3LE` / `S16_LE` |
+| Live Signal Path & DAC Probing | `/proc/asound` + `pw-metadata` | `IsFormatSupported` (44.1–384 kHz) |
+| Hardware DAC Volume | ALSA Mixer (`snd_mixer`) | Endpoint (`IAudioEndpointVolume`) |
+| 64-bit 10-Band EQ, ReplayGain & SoXR VHQ | Yes | Yes |
+| Sample-Accurate Gapless Playback | Yes | Yes |
+| Portable Library DB (`.music-player-qt.db`) | Yes (async) | Yes (async + hidden attribute) |
+| Dolphin-Style Folder Browser & TagLib 2 Editor | Yes | Yes |
+| Synced `.lrc` Lyrics & Live FFT Visualizer | Yes | Yes |
+| KDE Plasma Themes, Custom Accent & EN/ES UI | Yes (native by default) | Yes |
+
+---
+
+## Downloads (Releases)
+
+Grab the latest prebuilt binaries from the [Releases](https://github.com/Fimbrostilk/music-player-qt/releases) page:
+
+- **Linux (`x86_64` AppImage)**: `music-player-qt-vX.Y.Z-linux-x86_64.AppImage` — run `chmod +x` and launch.
+- **Windows (`x64` Portable ZIP)**: `music-player-qt-vX.Y.Z-windows-x64.zip` — extract anywhere and run `music-player-qt.exe` (self-contained, no installer required).
+
+---
+
+## Features in Detail
+
+### Audiophile Audio Engine & Signal Path
+Accessible via *Playback → Audio Engine, DAC & Equalizer...*, the status bar badge, or the *Output* button in *Now Playing*:
+
+- **Linux Backends**:
+  - **Native PipeWire (`libpipewire-0.3`)**: dynamic native sample-rate switching (`44.1–384 kHz`) and direct sink targeting (`PW_KEY_TARGET_OBJECT`) to bypass post-processing chains such as EasyEffects.
+  - **ALSA Direct Exclusive (`hw:X,Y`)**: exclusive DAC access coordinated cleanly with PipeWire/WirePlumber via FreeDesktop D-Bus `org.freedesktop.ReserveDevice1` (with `pactl` fallback), automatically releasing the DAC on pause/stop.
+- **Windows Backends**:
+  - **WASAPI Shared**: full 64-bit EQ, ReplayGain, SoXR resampling, and Gapless playback while sharing audio with the desktop.
+  - **WASAPI Exclusive (Bit-Perfect)**: bypasses the Windows audio mixer completely using event-driven I/O on a *Pro Audio* MMCSS thread (with automatic push fallback), automatic DAC format/rate probing (`44.1–384 kHz`, 16/24/32-bit), live USB DAC hotplug handling (`IMMNotificationClient`), and clean DAC release on pause/stop.
+- **DSP & Playback Quality**:
+  - **Bit-Perfect Mode**: bit-exact integer PCM pipeline with automatic bypass of EQ, ReplayGain, and software volume.
+  - **Gapless Playback**: sample-accurate preloading and transition between consecutive tracks.
+  - **10-Band Graphic Equalizer (64-bit IIR Biquad)**: `31 Hz–16 kHz`, 9 presets, preamp, soft limiter, and **ReplayGain** (Track / Album + Opus R128 + peak protection).
+  - **High-Precision Resampling**: selectable **SoXR Very High Quality (28-bit)**, FFmpeg SWR High, or Fast.
+
+### Smart Library, Portable DB & Metadata Editor
+- **SQLite Library + Background Scanner**: fast recursive scanning (`QtConcurrent`) that only re-indexes new or modified files and safely preserves metadata/playlists when external drives are disconnected.
+- **Async Portable Database (`.music-player-qt.db`)**: non-blocking background synchronization keeps the UI responsive even on slow USB or WSL/network drives, and lets your library travel seamlessly between Linux and Windows.
+- **Wide Format Support (TagLib 2)**: FLAC, MP3, Opus, OGG, M4A/AAC, WAV, WavPack, WMA, APE, and AIFF, with embedded cover art extraction/caching and `cover.jpg` / `folder.jpg` fallback.
+- **Smart Album Grouping**: groups albums by `ALBUMARTIST` (case-insensitive) so featured collaborations never fragment albums.
+- **Built-in Tag & Cover Art Editor**: edit single tracks or whole albums in batch (per-field checkboxes, sequential `1..N` auto-numbering, embed/replace/remove cover art), synced immediately to disk, the local DB, `.music-player-qt.db`, and the live queue.
+- **Playlists & Queue**: create/rename/delete playlists, import/export `.m3u` / `.m3u8`, drag-and-drop reordering, shuffle/repeat, and save queue as playlist.
+
+### Appearance, Themes & Internationalization
+Open *View → Appearance...* (live preview with instant rollback on cancel):
+- **Themes**: *System (native — recommended on Linux/KDE)*, **Breeze Dark (KDE Plasma)**, **Breeze Light (KDE Plasma)**, **Catppuccin Mocha**, **Catppuccin Latte**, **Nordic (Nord)**, **Dracula**, **Sweet (KDE Plasma)**, **Gruvbox Dark**, **Tokyo Night**, *Dark (Fusion)*, and *Light (Fusion)*.
+- **Accent Color**: keep the system/theme default, pick from 7 presets, or choose any custom color with automatic WCAG contrast calculation.
+- **Typography & Icons**: on Linux, system fonts and icon themes stay untouched by default; on Windows, the app bundles SIL OFL 1.1 Open Source fonts (**0xProto Nerd Font** default, *JetBrains Mono*, *Fira Code*, *IBM Plex Mono*) and renders crisp HiDPI palette-adaptive icons from `0xProto Nerd Font`.
+- **Languages**: **English** and **Español** (automatic OS locale detection or manual switch from *View → Language*).
+
+### Lyrics & Live FFT Visualizer
+- **Synced Lyrics (`.lrc`)**: smooth auto-scrolling, `[offset:]` support, embedded or sidecar `.lrc`/`.txt` loading, and click-to-seek on any line.
+- **Live FFT Visualizer**: Spectrum analyzer with peak hold, Oscilloscope waveform, and Combined mode.
+
+---
+
+## Building from Source
 
 ### Linux
+Install CMake, Ninja/Make, Qt 6 (`Core`, `Gui`, `Widgets`, `Multimedia`, `Sql`, `Concurrent`, optional `DBus` & `LinguistTools`), TagLib 2, and (for the native audiophile engine) `libpipewire-0.3-dev`, `libasound2-dev`, and FFmpeg dev packages (`libavformat`, `libavcodec`, `libavutil`, `libswresample`):
+
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-ctest --test-dir build --output-on-failure
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ./build/music-player-qt
 ```
 
 ### Windows (MSYS2 UCRT64)
-Instala [MSYS2](https://www.msys2.org/) y, desde una terminal **MSYS2 UCRT64**, instala las dependencias y compila:
+Install [MSYS2](https://www.msys2.org/) and run the following inside an **MSYS2 UCRT64** shell:
+
 ```bash
 pacman -Sy --needed \
   mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
@@ -61,4 +137,9 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ./build/music-player-qt.exe
 ```
 
-> En Windows la aplicación incluye fuentes Open Source embebidas (**0xProto Nerd Font** por defecto, además de *JetBrains Mono*, *Fira Code* e *IBM Plex Mono*) y temas populares de KDE Plasma seleccionables desde *Ver → Apariencia...*.
+---
+
+## License
+
+This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.  
+Bundled Windows fonts (*0xProto Nerd Font*, *JetBrains Mono*, *Fira Code*, and *IBM Plex Mono*) are distributed under the **SIL Open Font License 1.1** — see [resources/fonts/LICENSES.txt](resources/fonts/LICENSES.txt).

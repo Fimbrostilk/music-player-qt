@@ -463,7 +463,7 @@ next to the audio file, or click &quot;Load .lrc...&quot;.</translation>
     </message>
     <message>
         <source>Motor de audio, DAC y Ecualizador...</source>
-        <translation>Audio Engine, DAC &amp; Equalizer...</translation>
+        <translation>Audio Engine, DAC &amp;&amp; Equalizer...</translation>
     </message>
     <message>
         <source>&amp;Ver</source>
@@ -737,7 +737,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Tema y color de acento</source>
-        <translation>Theme &amp; Accent Color</translation>
+        <translation>Theme &amp;&amp; Accent Color</translation>
     </message>
     <message>
         <source>Sistema (nativo — recomendado en Linux/KDE)</source>
@@ -801,7 +801,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Idioma y opciones visuales</source>
-        <translation>Language &amp; Visual Options</translation>
+        <translation>Language &amp;&amp; Visual Options</translation>
     </message>
     <message>
         <source>Idioma / Language:</source>
@@ -1225,7 +1225,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Motor de salida y DAC</source>
-        <translation>Output Engine &amp; DAC</translation>
+        <translation>Output Engine &amp;&amp; DAC</translation>
     </message>
     <message>
         <source>PipeWire Nativo (frecuencia nativa dinámica)</source>
@@ -1305,7 +1305,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Ruta de señal y hardware en vivo (Signal Path)</source>
-        <translation>Live Signal Path &amp; Hardware</translation>
+        <translation>Live Signal Path &amp;&amp; Hardware</translation>
     </message>
     <message>
         <source>Estado:</source>
@@ -1341,7 +1341,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Salida y Signal Path</source>
-        <translation>Output &amp; Signal Path</translation>
+        <translation>Output &amp;&amp; Signal Path</translation>
     </message>
     <message>
         <source>ℹ El modo Bit-Perfect está activado: el ecualizador y ReplayGain quedan en bypass automático para preservar la señal intacta.</source>
@@ -1389,7 +1389,7 @@ Do you want to restart the application now?</translation>
     </message>
     <message>
         <source>Ecualizador y ReplayGain</source>
-        <translation>Equalizer &amp; ReplayGain</translation>
+        <translation>Equalizer &amp;&amp; ReplayGain</translation>
     </message>
     <message>
         <source>Predeterminado del sistema (PipeWire)</source>
