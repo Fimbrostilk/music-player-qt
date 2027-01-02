@@ -19,6 +19,5 @@ private slots:
     void testPlayerQueueShuffleAndRepeat();
     void testAudioDspBitPerfectAndEqualizer();
     void testLinuxHardwareProbeParsers();
-    void testWindowsWasapiHelpers();
     void testFfmpegDecoderAndSoXrResampling();
 };

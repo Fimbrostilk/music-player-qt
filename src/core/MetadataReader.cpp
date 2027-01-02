@@ -125,13 +125,8 @@ Track MetadataReader::readTrack(const QString &filePath, const QString &coverCac
 
     const QString cacheDir = coverCacheDir.isEmpty() ? defaultCoverCacheDir() : coverCacheDir;
 
-#ifdef Q_OS_WIN
-    TagLib::FileRef ref(TagLib::FileName(reinterpret_cast<const wchar_t *>(track.filePath.utf16())),
-                        true, TagLib::AudioProperties::Average);
-#else
     const QByteArray encodedPath = QFile::encodeName(track.filePath);
     TagLib::FileRef ref(encodedPath.constData(), true, TagLib::AudioProperties::Average);
-#endif
 
     if (!ref.isNull()) {
         if (auto *tag = ref.tag()) {
@@ -194,12 +189,8 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
 
     const QString absPath = fi.absoluteFilePath();
 
-#ifdef Q_OS_WIN
-    TagLib::FileRef ref(TagLib::FileName(reinterpret_cast<const wchar_t *>(absPath.utf16())), false);
-#else
     const QByteArray encodedPath = QFile::encodeName(absPath);
     TagLib::FileRef ref(encodedPath.constData(), false);
-#endif
 
     if (ref.isNull() || !ref.file() || !ref.tag()) {
         if (errorOut) *errorOut = QCoreApplication::translate("MetadataReader", "Formato no compatible para edición de etiquetas: %1").arg(fi.fileName());
@@ -301,12 +292,8 @@ bool MetadataReader::writeTrackMetadata(const QString &filePath,
 }
 
 QString MetadataReader::readEmbeddedLyrics(const QString &filePath) {
-#ifdef Q_OS_WIN
-    TagLib::FileRef ref(TagLib::FileName(reinterpret_cast<const wchar_t *>(filePath.utf16())), false);
-#else
     const QByteArray encodedPath = QFile::encodeName(filePath);
     TagLib::FileRef ref(encodedPath.constData(), false);
-#endif
     if (ref.isNull() || !ref.file()) {
         return QString();
     }

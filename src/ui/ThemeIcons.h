@@ -7,10 +7,7 @@
 
 namespace music {
 
-// Resolves a named desktop theme icon.
-// On Linux/macOS this uses the native desktop icon theme (e.g., KDE Breeze) with QStyle fallback.
-// On Windows (where no XDG icon theme exists) this renders crisp HiDPI palette-adaptive icons
-// from the bundled 0xProto Nerd Font.
+// Resolves a named desktop theme icon (e.g., KDE Breeze) with QStyle fallback.
 QIcon themeIcon(const QString &name,
                 QStyle::StandardPixmap fallback = QStyle::SP_CustomBase,
                 const QPalette *paletteOverride = nullptr);

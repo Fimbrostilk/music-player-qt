@@ -15,31 +15,11 @@
 #include <QUuid>
 #include <QVariant>
 
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace music {
 
 namespace {
 inline QString nonNull(const QString &s) {
     return s.isNull() ? QStringLiteral("") : s;
-}
-
-void markFileHiddenOnWindows(const QString &filePath) {
-#ifdef Q_OS_WIN
-    const QString nativePath = QDir::toNativeSeparators(filePath);
-    const wchar_t *wpath = reinterpret_cast<const wchar_t *>(nativePath.utf16());
-    const DWORD attrs = GetFileAttributesW(wpath);
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) == 0) {
-        SetFileAttributesW(wpath, attrs | FILE_ATTRIBUTE_HIDDEN);
-    }
-#else
-    Q_UNUSED(filePath);
-#endif
 }
 } // namespace
 
@@ -217,11 +197,7 @@ QString LibraryDatabase::normalizeFolderPath(const QString &folderPath) {
 bool LibraryDatabase::pathsEqual(const QString &pathA, const QString &pathB) {
     const QString cleanA = QDir::cleanPath(pathA);
     const QString cleanB = QDir::cleanPath(pathB);
-#ifdef Q_OS_WIN
-    return cleanA.compare(cleanB, Qt::CaseInsensitive) == 0;
-#else
     return cleanA == cleanB;
-#endif
 }
 
 bool LibraryDatabase::isPathUnderFolder(const QString &filePath, const QString &folderPath) {
@@ -230,18 +206,13 @@ bool LibraryDatabase::isPathUnderFolder(const QString &filePath, const QString &
     if (cleanFile.isEmpty() || cleanFolder.isEmpty()) {
         return false;
     }
-#ifdef Q_OS_WIN
-    constexpr Qt::CaseSensitivity cs = Qt::CaseInsensitive;
-#else
-    constexpr Qt::CaseSensitivity cs = Qt::CaseSensitive;
-#endif
-    if (cleanFile.compare(cleanFolder, cs) == 0) {
+    if (cleanFile == cleanFolder) {
         return true;
     }
     const QString prefix = cleanFolder.endsWith(QLatin1Char('/'))
                                ? cleanFolder
                                : (cleanFolder + QLatin1Char('/'));
-    return cleanFile.startsWith(prefix, cs);
+    return cleanFile.startsWith(prefix);
 }
 
 QString LibraryDatabase::portableDatabaseFileName() {
@@ -1006,7 +977,6 @@ bool LibraryDatabase::savePortableDatabase(const QString &folderPath, const QStr
     QSqlDatabase::removeDatabase(pConnName);
 
     if (savedOk) {
-        markFileHiddenOnWindows(portablePath);
         const qint64 newMtime = QFileInfo(portablePath).lastModified().toSecsSinceEpoch();
         setFolderPortableMtime(cleanFolder, newMtime);
     }

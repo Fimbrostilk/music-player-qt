@@ -9,19 +9,15 @@ AudioEngineSettings AudioEngineSettings::load() {
     AudioEngineSettings cfg;
 #ifdef HAVE_LINUX_AUDIO_ENGINE
     constexpr int defaultBackend = static_cast<int>(AudioBackendType::PipeWireNative);
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-    constexpr int defaultBackend = static_cast<int>(AudioBackendType::WasapiShared);
 #else
     constexpr int defaultBackend = static_cast<int>(AudioBackendType::QtMultimedia);
 #endif
     cfg.backend = static_cast<AudioBackendType>(s.value(QStringLiteral("audioEngine/backend"), defaultBackend).toInt());
 #ifdef HAVE_LINUX_AUDIO_ENGINE
-    if (cfg.backend == AudioBackendType::WasapiShared || cfg.backend == AudioBackendType::WasapiExclusive) {
+    if (cfg.backend != AudioBackendType::PipeWireNative &&
+        cfg.backend != AudioBackendType::AlsaDirect &&
+        cfg.backend != AudioBackendType::QtMultimedia) {
         cfg.backend = AudioBackendType::PipeWireNative;
-    }
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-    if (cfg.backend == AudioBackendType::PipeWireNative || cfg.backend == AudioBackendType::AlsaDirect) {
-        cfg.backend = AudioBackendType::WasapiShared;
     }
 #else
     cfg.backend = AudioBackendType::QtMultimedia;
@@ -29,7 +25,6 @@ AudioEngineSettings AudioEngineSettings::load() {
     cfg.pipewireTarget = s.value(QStringLiteral("audioEngine/pipewireTarget")).toString();
     cfg.alsaDevice = s.value(QStringLiteral("audioEngine/alsaDevice"), QStringLiteral("hw:0,0")).toString();
     cfg.alsaCardIndex = s.value(QStringLiteral("audioEngine/alsaCardIndex"), 0).toInt();
-    cfg.wasapiDeviceId = s.value(QStringLiteral("audioEngine/wasapiDeviceId")).toString();
     cfg.bitPerfectMode = s.value(QStringLiteral("audioEngine/bitPerfect"), false).toBool();
     cfg.gaplessPlayback = s.value(QStringLiteral("audioEngine/gapless"), true).toBool();
     cfg.resamplerQuality = static_cast<ResamplerQuality>(
@@ -54,7 +49,6 @@ void AudioEngineSettings::save() const {
     s.setValue(QStringLiteral("audioEngine/pipewireTarget"), pipewireTarget);
     s.setValue(QStringLiteral("audioEngine/alsaDevice"), alsaDevice);
     s.setValue(QStringLiteral("audioEngine/alsaCardIndex"), alsaCardIndex);
-    s.setValue(QStringLiteral("audioEngine/wasapiDeviceId"), wasapiDeviceId);
     s.setValue(QStringLiteral("audioEngine/bitPerfect"), bitPerfectMode);
     s.setValue(QStringLiteral("audioEngine/gapless"), gaplessPlayback);
     s.setValue(QStringLiteral("audioEngine/resamplerQuality"), static_cast<int>(resamplerQuality));
@@ -74,19 +68,6 @@ QString AlsaCardInfo::displayName() const {
         return QStringLiteral("%1 — %2 (%3)").arg(cardName, deviceName, hwId);
     }
     return QStringLiteral("%1 (%2)").arg(cardName, hwId);
-}
-
-QString WasapiDeviceInfo::displayName() const {
-    QString label = friendlyName.isEmpty() ? id : friendlyName;
-    if (mixSampleRate > 0) {
-        const QString rateStr = QString::number(mixSampleRate / 1000.0, 'f', (mixSampleRate % 1000 == 0) ? 0 : 1);
-        label += QStringLiteral(" [%1 kHz").arg(rateStr);
-        if (!mixFormatLabel.isEmpty()) {
-            label += QStringLiteral(" • %1").arg(mixFormatLabel);
-        }
-        label += QLatin1Char(']');
-    }
-    return label;
 }
 
 QString SignalPathInfo::summaryBadge() const {

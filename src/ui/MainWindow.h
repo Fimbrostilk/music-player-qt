@@ -5,9 +5,6 @@
 #ifdef HAVE_MPRIS
 #include "core/MprisAdaptor.h"
 #endif
-#ifdef HAVE_WINDOWS_SMTC
-#include "core/WindowsSmtcAdaptor.h"
-#endif
 #include "core/PlayerController.h"
 #include "models/Track.h"
 
@@ -168,9 +165,6 @@ private:
     PlayerController *m_player = nullptr;
 #ifdef HAVE_MPRIS
     MprisService *m_mpris = nullptr;
-#endif
-#ifdef HAVE_WINDOWS_SMTC
-    WindowsSmtcService *m_smtc = nullptr;
 #endif
     QSystemTrayIcon *m_trayIcon = nullptr;
 

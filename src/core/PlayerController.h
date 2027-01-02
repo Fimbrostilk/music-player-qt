@@ -25,10 +25,7 @@
 namespace music {
 
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
-class NativeAudioEngine;
-#endif
-#ifdef HAVE_WINDOWS_AUDIO_ENGINE
-class WindowsEndpointWatcher;
+class EngineAudioBridge;
 #endif
 
 class PlayerController : public QObject {
@@ -83,12 +80,12 @@ public:
     bool setAudioDeviceById(const QByteArray &deviceId);
     static QString sampleFormatName(QAudioFormat::SampleFormat fmt);
 
-    // High-resolution native audiophile engine (Linux PipeWire/ALSA & Windows WASAPI Shared/Exclusive)
+    // High-resolution native audiophile engine (Linux PipeWire/ALSA powered by music-engine)
     static bool isNativeAudioEngineAvailable();
     static bool isLinuxAudioEngineAvailable();
-    static bool isWindowsAudioEngineAvailable();
     bool isUsingNativeAudioEngine() const;
     bool isUsingLinuxAudioEngine() const { return isUsingNativeAudioEngine(); }
+    bool isUsingPipeWireSharedVolume() const;
     AudioEngineSettings audioEngineSettings() const { return m_engineSettings; }
     void setAudioEngineSettings(const AudioEngineSettings &settings);
     SignalPathInfo signalPath() const;
@@ -153,10 +150,7 @@ private:
     QAudioBufferOutput *m_bufferOutput = nullptr;
 #endif
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
-    NativeAudioEngine *m_nativeEngine = nullptr;
-#endif
-#ifdef HAVE_WINDOWS_AUDIO_ENGINE
-    WindowsEndpointWatcher *m_wasapiWatcher = nullptr;
+    EngineAudioBridge *m_nativeEngine = nullptr;
 #endif
 
     AudioEngineSettings m_engineSettings;

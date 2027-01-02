@@ -17,50 +17,50 @@ else()
 endif()
 
 set(ENABLE_MPRIS OFF)
-set(ENABLE_WINDOWS_SMTC OFF)
 set(ENABLE_LINUX_AUDIO_ENGINE OFF)
-set(ENABLE_WINDOWS_AUDIO_ENGINE OFF)
 set(ENABLE_NATIVE_AUDIO_ENGINE OFF)
+set(HAVE_MUSIC_ENGINE_AUDIO_FLAG OFF)
+
+if(NOT ANDROID)
+    set(MUSIC_ENGINE_DIR "" CACHE PATH "Path to local music-engine checkout")
+    set(MUSIC_ENGINE_AUDIO_ONLY ON CACHE BOOL "" FORCE)
+    set(MUSIC_ENGINE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(MUSIC_ENGINE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MUSIC_ENGINE_ENABLE_WINDOWS_AUDIO OFF CACHE BOOL "" FORCE)
+
+    if(MUSIC_ENGINE_DIR AND EXISTS "${MUSIC_ENGINE_DIR}/CMakeLists.txt")
+        add_subdirectory("${MUSIC_ENGINE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/music-engine-build")
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../music-engine/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../music-engine" "${CMAKE_CURRENT_BINARY_DIR}/music-engine-build")
+    else()
+        include(FetchContent)
+        FetchContent_Declare(
+            music_engine
+            GIT_REPOSITORY https://github.com/Fimbrostilk/music-engine.git
+            GIT_TAG main
+        )
+        FetchContent_MakeAvailable(music_engine)
+    endif()
+    set(HAVE_MUSIC_ENGINE_AUDIO_FLAG ON)
+endif()
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(Qt6 6.2 COMPONENTS DBus)
     if(Qt6DBus_FOUND)
         set(ENABLE_MPRIS ON)
     endif()
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(LINUX_AUDIO QUIET IMPORTED_TARGET
-            alsa
-            libpipewire-0.3
-            libavformat
-            libavcodec
-            libavutil
-            libswresample
-        )
-        if(LINUX_AUDIO_FOUND)
+    if(ENABLE_LINUX_AUDIO_ENGINE)
+        set(ENABLE_NATIVE_AUDIO_ENGINE ON)
+        message(STATUS "Native Linux audiophile engine enabled via music-engine (PipeWire + ALSA Direct + FFmpeg/SoXR)")
+    else()
+        # Check target compile definitions propagated by music_engine_audio
+        get_target_property(_me_defs music_engine_audio INTERFACE_COMPILE_DEFINITIONS)
+        if(_me_defs AND "HAVE_LINUX_AUDIO_ENGINE=1" IN_LIST _me_defs)
             set(ENABLE_LINUX_AUDIO_ENGINE ON)
             set(ENABLE_NATIVE_AUDIO_ENGINE ON)
-            message(STATUS "Native Linux audiophile engine enabled (PipeWire + ALSA Direct + FFmpeg/SoXR)")
+            message(STATUS "Native Linux audiophile engine enabled via music-engine (PipeWire + ALSA Direct + FFmpeg/SoXR)")
         else()
-            message(STATUS "Native Linux audiophile engine disabled (missing alsa/libpipewire-0.3/ffmpeg dev packages)")
-        endif()
-    endif()
-elseif(WIN32)
-    set(ENABLE_WINDOWS_SMTC ON)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(WINDOWS_FFMPEG QUIET IMPORTED_TARGET
-            libavformat
-            libavcodec
-            libavutil
-            libswresample
-        )
-        if(WINDOWS_FFMPEG_FOUND)
-            set(ENABLE_WINDOWS_AUDIO_ENGINE ON)
-            set(ENABLE_NATIVE_AUDIO_ENGINE ON)
-            message(STATUS "Native Windows audiophile engine enabled (WASAPI Shared/Exclusive + FFmpeg/SoXR)")
-        else()
-            message(STATUS "Native Windows audiophile engine disabled (missing ffmpeg dev packages)")
+            message(STATUS "Native Linux audiophile engine disabled (missing alsa/libpipewire-0.3 dev packages)")
         endif()
     endif()
 endif()
@@ -80,13 +80,8 @@ set(MUSIC_CORE_SOURCES
     src/models/Track.cpp
     src/audio/AudioConfig.h
     src/audio/AudioConfig.cpp
-    src/audio/AudioDsp.h
-    src/audio/AudioDsp.cpp
-    src/audio/AudioOutputSink.h
-    src/audio/LinuxHardwareProbe.h
-    src/audio/LinuxHardwareProbe.cpp
-    src/audio/WindowsHardwareProbe.h
-    src/audio/WindowsHardwareProbe.cpp
+    src/audio/EngineAudioBridge.h
+    src/audio/EngineAudioBridge.cpp
     src/core/MetadataReader.h
     src/core/MetadataReader.cpp
     src/core/LyricsParser.h
@@ -99,40 +94,10 @@ set(MUSIC_CORE_SOURCES
     src/core/PlayerController.cpp
 )
 
-if(ENABLE_NATIVE_AUDIO_ENGINE)
-    list(APPEND MUSIC_CORE_SOURCES
-        src/audio/FfmpegDecoder.h
-        src/audio/FfmpegDecoder.cpp
-        src/audio/NativeAudioEngine.h
-        src/audio/NativeAudioEngine.cpp
-    )
-endif()
-
-if(ENABLE_LINUX_AUDIO_ENGINE)
-    list(APPEND MUSIC_CORE_SOURCES
-        src/audio/LinuxAudioOutputs.h
-        src/audio/LinuxAudioOutputs.cpp
-    )
-endif()
-
-if(ENABLE_WINDOWS_AUDIO_ENGINE)
-    list(APPEND MUSIC_CORE_SOURCES
-        src/audio/WindowsWasapiOutput.h
-        src/audio/WindowsWasapiOutput.cpp
-    )
-endif()
-
 if(ENABLE_MPRIS)
     list(APPEND MUSIC_CORE_SOURCES
         src/core/MprisAdaptor.h
         src/core/MprisAdaptor.cpp
-    )
-endif()
-
-if(ENABLE_WINDOWS_SMTC)
-    list(APPEND MUSIC_CORE_SOURCES
-        src/core/WindowsSmtcAdaptor.h
-        src/core/WindowsSmtcAdaptor.cpp
     )
 endif()
 
@@ -152,21 +117,14 @@ target_link_libraries(music_core PUBLIC
     ${TAGLIB_TARGET}
 )
 
+if(HAVE_MUSIC_ENGINE_AUDIO_FLAG)
+    target_link_libraries(music_core PUBLIC music_engine_audio)
+    target_compile_definitions(music_core PUBLIC HAVE_MUSIC_ENGINE_AUDIO=1)
+endif()
+
 if(ENABLE_MPRIS)
     target_link_libraries(music_core PUBLIC Qt6::DBus)
     target_compile_definitions(music_core PUBLIC HAVE_MPRIS=1)
-endif()
-
-if(ENABLE_WINDOWS_SMTC)
-    target_link_libraries(music_core PUBLIC
-        runtimeobject
-        shcore
-        shlwapi
-        shell32
-        ole32
-        uuid
-    )
-    target_compile_definitions(music_core PUBLIC HAVE_WINDOWS_SMTC=1)
 endif()
 
 if(ENABLE_NATIVE_AUDIO_ENGINE)
@@ -174,19 +132,7 @@ if(ENABLE_NATIVE_AUDIO_ENGINE)
 endif()
 
 if(ENABLE_LINUX_AUDIO_ENGINE)
-    target_link_libraries(music_core PUBLIC PkgConfig::LINUX_AUDIO)
     target_compile_definitions(music_core PUBLIC HAVE_LINUX_AUDIO_ENGINE=1)
-endif()
-
-if(ENABLE_WINDOWS_AUDIO_ENGINE)
-    target_link_libraries(music_core PUBLIC
-        PkgConfig::WINDOWS_FFMPEG
-        ole32
-        avrt
-        uuid
-        ksuser
-    )
-    target_compile_definitions(music_core PUBLIC HAVE_WINDOWS_AUDIO_ENGINE=1)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -221,14 +167,6 @@ if(ANDROID)
         QT_QML_ROOT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/mobile/qml"
     )
 else()
-    set(DESKTOP_EXTRA_SOURCES)
-    if(WIN32)
-        list(APPEND DESKTOP_EXTRA_SOURCES
-            resources/music-player-qt.rc
-            resources/windows_fonts.qrc
-        )
-    endif()
-
     # Compile English translation (.ts -> .qm) when Qt6::lrelease is available,
     # otherwise fall back to the precompiled .qm bundled in resources/translations.
     find_package(Qt6 6.2 COMPONENTS LinguistTools QUIET)
@@ -248,10 +186,9 @@ else()
         add_custom_target(compile_translations DEPENDS "${QM_OUTPUT}")
         set_source_files_properties("${I18N_QRC_FILE}" PROPERTIES OBJECT_DEPENDS "${QM_OUTPUT}")
     endif()
-    list(APPEND DESKTOP_EXTRA_SOURCES "${I18N_QRC_FILE}")
 
-    # Desktop GUI application (Linux & Windows)
-    add_executable(music-player-qt WIN32
+    # Desktop GUI application (Linux / KDE Plasma)
+    add_executable(music-player-qt
         src/main.cpp
         src/ui/AppearanceManager.h
         src/ui/AppearanceManager.cpp
@@ -270,7 +207,7 @@ else()
         src/ui/MainWindow.h
         src/ui/MainWindow.cpp
         resources/resources.qrc
-        ${DESKTOP_EXTRA_SOURCES}
+        ${I18N_QRC_FILE}
     )
 
     target_link_libraries(music-player-qt PRIVATE

@@ -98,92 +98,6 @@ jobs:
           name: music-player-qt-linux
           path: artifacts/*.AppImage
 
-  build-windows:
-    name: Windows (x64 Portable ZIP)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup MSYS2 UCRT64
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-qt6-base
-            mingw-w64-ucrt-x86_64-qt6-multimedia
-            mingw-w64-ucrt-x86_64-qt6-svg
-            mingw-w64-ucrt-x86_64-qt6-tools
-            mingw-w64-ucrt-x86_64-taglib
-            mingw-w64-ucrt-x86_64-ffmpeg
-            zip
-
-      - name: Configure & Build
-        run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --parallel
-
-      - name: Run unit tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Package portable Windows bundle
-        run: |
-          mkdir -p dist/music-player-qt
-          cp build/music-player-qt.exe README.md LICENSE dist/music-player-qt/
-
-          WINDEPLOYQT="$(command -v windeployqt-qt6 || command -v windeployqt6 || command -v windeployqt)"
-          "$WINDEPLOYQT" --release --no-translations --no-compiler-runtime dist/music-player-qt/music-player-qt.exe
-
-          QT_PLUGINS_DIR="$(qmake6 -query QT_INSTALL_PLUGINS)"
-          mkdir -p dist/music-player-qt/multimedia dist/music-player-qt/sqldrivers
-          if [ -d "$QT_PLUGINS_DIR/multimedia" ]; then
-            cp -f "$QT_PLUGINS_DIR/multimedia/"*.dll dist/music-player-qt/multimedia/ || true
-          fi
-          find dist/music-player-qt/sqldrivers -type f -name 'qsql*.dll' ! -name 'qsqlite.dll' -delete
-          if [ -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" ]; then
-            cp -f "$QT_PLUGINS_DIR/sqldrivers/qsqlite.dll" dist/music-player-qt/sqldrivers/
-          fi
-
-          copy_deps() {
-            local target="$1"
-            ldd "$target" 2>/dev/null | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
-              local base
-              base="$(basename "$dll")"
-              if [ ! -f "dist/music-player-qt/$base" ]; then
-                cp -f "$dll" "dist/music-player-qt/$base"
-              fi
-            done
-          }
-
-          for pass in 1 2 3; do
-            find dist/music-player-qt -type f \( -name "*.exe" -o -name "*.dll" \) | while read -r bin; do
-              copy_deps "$bin"
-            done
-          done
-
-          VERSION="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
-            VERSION="dev-${GITHUB_SHA::7}"
-          fi
-          mkdir -p artifacts
-          (cd dist && zip -r "../artifacts/music-player-qt-${VERSION}-windows-x64.zip" music-player-qt)
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: music-player-qt-windows
-          path: artifacts/*.zip
-
   build-android:
     name: Android 7.0+ (arm64-v8a APK)
     runs-on: ubuntu-latest
@@ -277,7 +191,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build-linux, build-windows, build-android]
+    needs: [build-linux, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -285,12 +199,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: music-player-qt-linux
-          path: release-assets
-
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: music-player-qt-windows
           path: release-assets
 
       - name: Download Android artifact

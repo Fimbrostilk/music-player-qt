@@ -13,7 +13,7 @@ class QCoreApplication;
 namespace music {
 
 enum class ThemeMode {
-    System = 0,          // Native Qt / KDE Plasma / Windows theme (default)
+    System = 0,          // Native Qt / KDE Plasma theme (default)
     Dark = 1,            // Built-in Fusion dark palette
     Light = 2,           // Built-in Fusion light palette
     BreezeDark = 3,      // KDE Plasma Breeze Dark
@@ -37,8 +37,8 @@ struct ThemePreset {
 struct AppearanceSettings {
     ThemeMode themeMode = ThemeMode::System;
     QColor accentColor;            // Invalid = keep native system accent color
-    QString fontFamily;            // Empty = native system font on Linux; "0xProto Nerd Font" on Windows
-    double fontPointSize = 0.0;    // <= 0 = default size (native on Linux, 9.5pt on Windows)
+    QString fontFamily;            // Empty = native system font
+    double fontPointSize = 0.0;    // <= 0 = default native font size
     QString language = QStringLiteral("auto"); // "auto", "es", "en"
 
     static AppearanceSettings defaults();

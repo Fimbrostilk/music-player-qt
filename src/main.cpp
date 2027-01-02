@@ -15,15 +15,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QFontDatabase>
 #include <QIcon>
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shobjidl.h>
-#endif
 #endif
 
 int main(int argc, char *argv[]) {
@@ -54,11 +46,6 @@ int main(int argc, char *argv[]) {
 
     return app.exec();
 #else
-#ifdef Q_OS_WIN
-    // Register explicit AppUserModelID so Windows 11 Control Center / SMTC & taskbar
-    // associate media controls with Music Player Qt's Start Menu shortcut & icon.
-    SetCurrentProcessExplicitAppUserModelID(L"Fimbrostilk.MusicPlayerQt");
-#endif
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));
@@ -68,23 +55,6 @@ int main(int argc, char *argv[]) {
 
     // Capture true native Qt style, palette & font BEFORE applying any user overrides
     music::AppearanceManager::captureSystemDefaults();
-
-#ifdef Q_OS_WIN
-    // Load bundled Open Source fonts on Windows (default: 0xProto Nerd Font, also used for UI icons)
-    const QStringList bundledFontRes = {
-        QStringLiteral(":/fonts/0xProtoNerdFont-Regular.ttf"),
-        QStringLiteral(":/fonts/0xProtoNerdFont-Bold.ttf"),
-        QStringLiteral(":/fonts/JetBrainsMono-Regular.ttf"),
-        QStringLiteral(":/fonts/JetBrainsMono-Bold.ttf"),
-        QStringLiteral(":/fonts/FiraCode-Regular.ttf"),
-        QStringLiteral(":/fonts/FiraCode-Bold.ttf"),
-        QStringLiteral(":/fonts/IBMPlexMono-Regular.ttf"),
-        QStringLiteral(":/fonts/IBMPlexMono-Bold.ttf")
-    };
-    for (const QString &resPath : bundledFontRes) {
-        QFontDatabase::addApplicationFont(resPath);
-    }
-#endif
 
     const music::AppearanceSettings appearance = music::AppearanceSettings::load();
     music::AppearanceManager::installTranslator(app, appearance.language);

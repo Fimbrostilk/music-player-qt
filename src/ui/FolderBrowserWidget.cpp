@@ -212,11 +212,7 @@ FolderBrowserWidget::FolderBrowserWidget(LibraryDatabase *db, QWidget *parent)
                                tr("Actualizar carpeta (F5)"),
                                QStyle::SP_BrowserReload);
     m_openExternalBtn = makeToolBtn(QStringLiteral("system-file-manager"),
-#ifdef Q_OS_WIN
-                                    tr("Abrir en el Explorador de archivos"),
-#else
                                     tr("Abrir en el gestor de archivos del sistema (Dolphin)"),
-#endif
                                     QStyle::SP_DirOpenIcon);
 
     connect(m_playBtn, &QToolButton::clicked, this, &FolderBrowserWidget::playCurrentOrSelection);

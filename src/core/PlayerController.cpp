@@ -1,10 +1,6 @@
 #include "core/PlayerController.h"
-#include "audio/LinuxHardwareProbe.h"
-#include "audio/WindowsHardwareProbe.h"
+#include "audio/EngineAudioBridge.h"
 #include "core/LibraryDatabase.h"
-#ifdef HAVE_NATIVE_AUDIO_ENGINE
-#include "audio/NativeAudioEngine.h"
-#endif
 
 #include <QAudioFormat>
 #include <QDir>
@@ -116,12 +112,32 @@ PlayerController::PlayerController(QObject *parent)
     }, true);
 
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
-    m_nativeEngine = new NativeAudioEngine(this);
+    m_nativeEngine = new EngineAudioBridge(this);
     m_nativeEngine->setSettings(m_engineSettings);
-    m_nativeEngine->setVolume(m_volume);
-    m_nativeEngine->setMuted(m_muted);
+    if (isUsingPipeWireSharedVolume()) {
+        syncVolumeFromHardware();
+        m_nativeEngine->setVolume(1.0f);
+        m_nativeEngine->setMuted(false);
+        m_nativeEngine->startSystemVolumeWatch(m_engineSettings.pipewireTarget);
+    } else {
+        m_nativeEngine->setVolume(m_volume);
+        m_nativeEngine->setMuted(m_muted);
+    }
 
-    connect(m_nativeEngine, &NativeAudioEngine::playbackStateChanged,
+    connect(m_nativeEngine, &EngineAudioBridge::systemVolumeChanged,
+            this, [this](float vol, bool muted) {
+        if (!isUsingPipeWireSharedVolume()) return;
+        const float clamped = std::clamp(vol, 0.0f, 1.0f);
+        if (std::abs(m_volume - clamped) > 0.004f) {
+            m_volume = clamped;
+            emit volumeChanged(m_volume);
+        }
+        if (m_muted != muted) {
+            m_muted = muted;
+            emit mutedChanged(m_muted);
+        }
+    });
+    connect(m_nativeEngine, &EngineAudioBridge::playbackStateChanged,
             this, [this](QMediaPlayer::PlaybackState st) {
         if (isUsingNativeAudioEngine()) {
             if (st == QMediaPlayer::PlayingState) {
@@ -130,55 +146,40 @@ PlayerController::PlayerController(QObject *parent)
             emit playbackStateChanged(st);
         }
     });
-    connect(m_nativeEngine, &NativeAudioEngine::positionChanged,
+    connect(m_nativeEngine, &EngineAudioBridge::positionChanged,
             this, [this](qint64 pos) {
         if (isUsingNativeAudioEngine()) emit positionChanged(pos);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::durationChanged,
+    connect(m_nativeEngine, &EngineAudioBridge::durationChanged,
             this, [this](qint64 dur) {
         if (isUsingNativeAudioEngine()) emit durationChanged(dur);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::endOfMedia,
+    connect(m_nativeEngine, &EngineAudioBridge::endOfMedia,
             this, [this]() {
         if (isUsingNativeAudioEngine()) handleNativeEndOfMedia();
     });
-    connect(m_nativeEngine, &NativeAudioEngine::gaplessTransitioned,
+    connect(m_nativeEngine, &EngineAudioBridge::gaplessTransitioned,
             this, [this](const QString &newFilePath) {
         if (isUsingNativeAudioEngine()) handleNativeGaplessTransition(newFilePath);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::audioSamplesReady,
+    connect(m_nativeEngine, &EngineAudioBridge::audioSamplesReady,
             this, [this](const QVector<float> &samples, int sr) {
         if (isUsingNativeAudioEngine()) emit audioSamplesReady(samples, sr);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::signalPathChanged,
+    connect(m_nativeEngine, &EngineAudioBridge::signalPathChanged,
             this, [this](const SignalPathInfo &info) {
         if (isUsingNativeAudioEngine()) emit signalPathChanged(info);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::mediaLoadingChanged,
+    connect(m_nativeEngine, &EngineAudioBridge::mediaLoadingChanged,
             this, [this](bool loading) {
         if (isUsingNativeAudioEngine()) emit mediaLoadingChanged(loading);
     });
-    connect(m_nativeEngine, &NativeAudioEngine::errorOccurred,
+    connect(m_nativeEngine, &EngineAudioBridge::errorOccurred,
             this, [this](const QString &msg) {
         if (isUsingNativeAudioEngine() && !msg.isEmpty()) emit playbackError(msg);
     });
 #else
     m_engineSettings.backend = AudioBackendType::QtMultimedia;
-#endif
-
-#ifdef HAVE_WINDOWS_AUDIO_ENGINE
-    m_wasapiWatcher = new WindowsEndpointWatcher(this);
-    connect(m_wasapiWatcher, &WindowsEndpointWatcher::endpointsChanged, this, [this]() {
-        emit audioDevicesChanged();
-        if (isUsingNativeAudioEngine()) {
-            refreshSignalPath();
-        }
-    });
-    connect(m_wasapiWatcher, &WindowsEndpointWatcher::defaultEndpointChanged, this, [this](const QString &) {
-        if (isUsingNativeAudioEngine() && m_engineSettings.wasapiDeviceId.isEmpty()) {
-            refreshSignalPath();
-        }
-    });
 #endif
 
     connect(m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this]() {
@@ -257,17 +258,17 @@ bool PlayerController::isLinuxAudioEngineAvailable() {
 #endif
 }
 
-bool PlayerController::isWindowsAudioEngineAvailable() {
-#ifdef HAVE_WINDOWS_AUDIO_ENGINE
-    return true;
+bool PlayerController::isUsingNativeAudioEngine() const {
+#ifdef HAVE_NATIVE_AUDIO_ENGINE
+    return m_nativeEngine != nullptr && m_engineSettings.backend != AudioBackendType::QtMultimedia;
 #else
     return false;
 #endif
 }
 
-bool PlayerController::isUsingNativeAudioEngine() const {
-#ifdef HAVE_NATIVE_AUDIO_ENGINE
-    return m_nativeEngine != nullptr && m_engineSettings.backend != AudioBackendType::QtMultimedia;
+bool PlayerController::isUsingPipeWireSharedVolume() const {
+#ifdef HAVE_LINUX_AUDIO_ENGINE
+    return isUsingNativeAudioEngine() && m_engineSettings.backend == AudioBackendType::PipeWireNative;
 #else
     return false;
 #endif
@@ -299,12 +300,20 @@ void PlayerController::setAudioEngineSettings(const AudioEngineSettings &setting
         }
         m_nativeEngine->setSettings(m_engineSettings);
 
-        // If switching into Hardware mixer mode, sync slider with hardware/endpoint volume
-        if (nowUsingNative && m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+        if (isUsingPipeWireSharedVolume()) {
+            m_nativeEngine->setVolume(1.0f);
+            m_nativeEngine->setMuted(false);
+            m_nativeEngine->startSystemVolumeWatch(m_engineSettings.pipewireTarget);
             syncVolumeFromHardware();
-        } else if (nowUsingNative) {
-            m_nativeEngine->setVolume(m_volume);
-            m_nativeEngine->setMuted(m_muted);
+        } else {
+            m_nativeEngine->stopSystemVolumeWatch();
+            // If switching into Hardware mixer mode, sync slider with hardware ALSA volume
+            if (nowUsingNative && m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+                syncVolumeFromHardware();
+            } else if (nowUsingNative) {
+                m_nativeEngine->setVolume(m_volume);
+                m_nativeEngine->setMuted(m_muted);
+            }
         }
     }
 #endif
@@ -366,31 +375,48 @@ int PlayerController::resolveHardwareMixerCardIndex() const {
         if (m.hasMatch()) return m.captured(1).toInt();
         return m_engineSettings.alsaCardIndex;
     }
-    if (auto hw = LinuxHardwareProbe::findActiveHardwareCard(m_engineSettings.pipewireTarget)) {
+    if (auto hw = EngineAudioBridge::findActiveHardwareCard(m_engineSettings.pipewireTarget)) {
         return hw->cardIndex;
     }
     return m_engineSettings.alsaCardIndex;
 }
 
 bool PlayerController::syncVolumeFromHardware() {
-    if (!isUsingNativeAudioEngine() ||
-        m_engineSettings.volumeControlMode != VolumeControlMode::HardwareAlsa) {
+    if (!isUsingNativeAudioEngine()) {
         return false;
     }
 #ifdef HAVE_LINUX_AUDIO_ENGINE
+    if (isUsingPipeWireSharedVolume()) {
+        const auto pwVol = EngineAudioBridge::readPipeWireSinkVolume(m_engineSettings.pipewireTarget);
+        const auto pwMute = EngineAudioBridge::readPipeWireSinkMute(m_engineSettings.pipewireTarget);
+        bool updated = false;
+        if (pwVol.has_value()) {
+            const float v = std::clamp(*pwVol, 0.0f, 1.0f);
+            if (std::abs(m_volume - v) > 0.004f) {
+                m_volume = v;
+                emit volumeChanged(m_volume);
+            }
+            updated = true;
+        }
+        if (pwMute.has_value()) {
+            if (m_muted != *pwMute) {
+                m_muted = *pwMute;
+                emit mutedChanged(m_muted);
+            }
+            updated = true;
+        }
+        return updated;
+    }
+    if (m_engineSettings.volumeControlMode != VolumeControlMode::HardwareAlsa) {
+        return false;
+    }
     const int cardIdx = resolveHardwareMixerCardIndex();
     if (cardIdx >= 0) {
-        if (const auto hwVol = LinuxHardwareProbe::readAlsaMixerVolume(cardIdx)) {
+        if (const auto hwVol = EngineAudioBridge::readAlsaMixerVolume(cardIdx)) {
             m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
             emit volumeChanged(m_volume);
             return true;
         }
-    }
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-    if (const auto hwVol = WindowsHardwareProbe::readEndpointVolume(m_engineSettings.wasapiDeviceId)) {
-        m_volume = std::clamp(*hwVol, 0.0f, 1.0f);
-        emit volumeChanged(m_volume);
-        return true;
     }
 #endif
     return false;
@@ -683,7 +709,7 @@ PlayerController::SuspendedMediaState PlayerController::suspendMediaForFileOpera
         return state;
     }
 #endif
-    // Synchronously release the file handle in QMediaPlayer (critical on Windows before TagLib/rename)
+    // Synchronously release the file handle in QMediaPlayer before TagLib/rename
     dispatchMediaTask([this]() {
         if (m_player) {
             m_player->stop();
@@ -925,14 +951,15 @@ void PlayerController::setVolume(float volume) {
         m_muted = false;
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
         if (isUsingNativeAudioEngine() && m_nativeEngine) {
-            if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+            if (isUsingPipeWireSharedVolume()) {
+                m_nativeEngine->markSystemVolumeSelfWrite(clamped, false);
+                EngineAudioBridge::setPipeWireSinkMute(m_engineSettings.pipewireTarget, false);
+            } else if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
 #ifdef HAVE_LINUX_AUDIO_ENGINE
                 const int cardIdx = resolveHardwareMixerCardIndex();
                 if (cardIdx >= 0) {
-                    LinuxHardwareProbe::setAlsaMixerMute(cardIdx, false);
+                    EngineAudioBridge::setAlsaMixerMute(cardIdx, false);
                 }
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-                WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, false);
 #endif
             }
             m_nativeEngine->setMuted(false);
@@ -948,20 +975,19 @@ void PlayerController::setVolume(float volume) {
 
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
     if (isUsingNativeAudioEngine() && m_nativeEngine) {
-        if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+        if (isUsingPipeWireSharedVolume()) {
+            m_nativeEngine->markSystemVolumeSelfWrite(clamped, m_muted);
+            EngineAudioBridge::setPipeWireSinkVolume(m_engineSettings.pipewireTarget, clamped);
+            m_nativeEngine->setVolume(1.0f);
+        } else if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
             bool hwOk = false;
 #ifdef HAVE_LINUX_AUDIO_ENGINE
             const int cardIdx = resolveHardwareMixerCardIndex();
             if (cardIdx >= 0) {
-                hwOk = LinuxHardwareProbe::setAlsaMixerVolume(cardIdx, clamped);
+                hwOk = EngineAudioBridge::setAlsaMixerVolume(cardIdx, clamped);
                 if (hwOk) {
-                    LinuxHardwareProbe::setAlsaMixerMute(cardIdx, clamped <= 0.0001f);
+                    EngineAudioBridge::setAlsaMixerMute(cardIdx, clamped <= 0.0001f);
                 }
-            }
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-            hwOk = WindowsHardwareProbe::setEndpointVolume(m_engineSettings.wasapiDeviceId, clamped);
-            if (hwOk) {
-                WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, clamped <= 0.0001f);
             }
 #endif
             m_nativeEngine->setVolume(hwOk ? 1.0f : clamped);
@@ -983,14 +1009,16 @@ void PlayerController::setMuted(bool muted) {
 
 #ifdef HAVE_NATIVE_AUDIO_ENGINE
     if (isUsingNativeAudioEngine() && m_nativeEngine) {
-        if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
+        if (isUsingPipeWireSharedVolume()) {
+            m_nativeEngine->markSystemVolumeSelfWrite(m_volume, muted);
+            EngineAudioBridge::setPipeWireSinkMute(m_engineSettings.pipewireTarget, muted);
+            m_nativeEngine->setMuted(false);
+        } else if (m_engineSettings.volumeControlMode == VolumeControlMode::HardwareAlsa) {
 #ifdef HAVE_LINUX_AUDIO_ENGINE
             const int cardIdx = resolveHardwareMixerCardIndex();
             if (cardIdx >= 0) {
-                LinuxHardwareProbe::setAlsaMixerMute(cardIdx, muted);
+                EngineAudioBridge::setAlsaMixerMute(cardIdx, muted);
             }
-#elif defined(HAVE_WINDOWS_AUDIO_ENGINE)
-            WindowsHardwareProbe::setEndpointMute(m_engineSettings.wasapiDeviceId, muted);
 #endif
             m_nativeEngine->setMuted(false);
         } else {

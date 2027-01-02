@@ -1,11 +1,11 @@
 #include "test_music_core.h"
 
 #include "audio/AudioConfig.h"
-#include "audio/AudioDsp.h"
-#include "audio/LinuxHardwareProbe.h"
-#include "audio/WindowsHardwareProbe.h"
-#ifdef HAVE_NATIVE_AUDIO_ENGINE
-#include "audio/FfmpegDecoder.h"
+#include "audio/EngineAudioBridge.h"
+#ifdef HAVE_MUSIC_ENGINE_AUDIO
+#include "audio/audio_dsp.hpp"
+#include "audio/ffmpeg_decoder.hpp"
+#include "audio/linux_hardware_probe.hpp"
 #endif
 #include "core/LibraryDatabase.h"
 #include "core/LibraryScanner.h"
@@ -612,9 +612,12 @@ void TestMusicCore::testAudioDspBitPerfectAndEqualizer() {
     const double baseRms = rms(orig, 512);
 
     // 1. Bit-Perfect bypass MUST keep samples bit-for-bit identical even with EQ + RG + soft vol
-    AudioDsp dsp;
+#ifndef HAVE_MUSIC_ENGINE_AUDIO
+    QSKIP("music-engine audio library not linked in this build");
+#else
+    me::AudioDsp dsp;
     dsp.configure(sr, ch);
-    EqualizerSettings eq;
+    me::EqualizerSettings eq;
     eq.enabled = true;
     eq.preampDb = 6.0;
     eq.bandGainsDb[5] = 9.0; // 1 kHz band
@@ -665,15 +668,18 @@ void TestMusicCore::testAudioDspBitPerfectAndEqualizer() {
     }
 
     // 5. Presets map contains standard presets
-    const auto presets = AudioDsp::eqPresets();
-    QVERIFY(presets.contains(QStringLiteral("Plano (Flat)")));
+    const auto presets = EngineAudioBridge::eqPresets();
+    QVERIFY(presets.contains(QStringLiteral("Flat")));
     QVERIFY(presets.contains(QStringLiteral("Rock")));
-    QVERIFY(presets.contains(QStringLiteral("Clásica")));
+    QVERIFY(presets.contains(QStringLiteral("Classical")));
+#endif
 }
 
 void TestMusicCore::testLinuxHardwareProbeParsers() {
-    // Real /proc/asound/card0/stream0 format from CX31993 384Khz HIFI AUDIO
-    const QString cxStream0 = QStringLiteral(
+#ifndef HAVE_MUSIC_ENGINE_AUDIO
+    QSKIP("music-engine audio library not linked in this build");
+#else
+    const std::string cxStream0 =
         "TTGK Technology Co.,Ltd CX31993 384Khz HIFI AUDIO at usb-0000:00:14.0-2, high speed : USB Audio\n"
         "\n"
         "Playback:\n"
@@ -699,92 +705,71 @@ void TestMusicCore::testLinuxHardwareProbeParsers() {
         "Capture:\n"
         "  Interface 2\n"
         "    Format: S16_LE\n"
-        "    Rates: 48000\n");
+        "    Rates: 48000\n";
 
-    QStringList formats;
-    QList<int> rates;
-    LinuxHardwareProbe::parseProcStream0(cxStream0, formats, rates);
-    QCOMPARE(formats, (QStringList{QStringLiteral("S16_LE"), QStringLiteral("S24_3LE"), QStringLiteral("S32_LE")}));
-    QVERIFY(rates.contains(44100));
-    QVERIFY(rates.contains(192000));
-    QVERIFY(rates.contains(384000));
+    std::vector<std::string> formats;
+    std::vector<int> rates;
+    me::LinuxHardwareProbe::parseProcStream0(cxStream0, formats, rates);
+    QCOMPARE(formats, (std::vector<std::string>{"S16_LE", "S24_3LE", "S32_LE"}));
+    QVERIFY(std::find(rates.begin(), rates.end(), 44100) != rates.end());
+    QVERIFY(std::find(rates.begin(), rates.end(), 192000) != rates.end());
+    QVERIFY(std::find(rates.begin(), rates.end(), 384000) != rates.end());
 
-    // Real /proc/asound/card0/pcm0p/sub0/hw_params
-    const QString hwParamsRunning = QStringLiteral(
+    const std::string hwParamsRunning =
         "access: MMAP_INTERLEAVED\n"
         "format: S32_LE\n"
         "subformat: STD\n"
         "channels: 2\n"
         "rate: 44100 (44100/1)\n"
         "period_size: 1024\n"
-        "buffer_size: 8192\n");
+        "buffer_size: 8192\n";
 
-    AlsaCardInfo card;
-    LinuxHardwareProbe::parseProcHwParams(hwParamsRunning, card);
+    me::AlsaCardInfo card;
+    me::LinuxHardwareProbe::parseProcHwParams(hwParamsRunning, card);
     QVERIFY(card.isRunning);
-    QCOMPARE(card.activeFormat, QStringLiteral("S32_LE"));
+    QCOMPARE(QString::fromStdString(card.activeFormat), QStringLiteral("S32_LE"));
     QCOMPARE(card.activeChannels, 2);
     QCOMPARE(card.activeRate, 44100);
     QCOMPARE(card.activePeriodSize, 1024);
     QCOMPARE(card.activeBufferSize, 8192);
 
-    LinuxHardwareProbe::parseProcHwParams(QStringLiteral("closed\n"), card);
+    me::LinuxHardwareProbe::parseProcHwParams("closed\n", card);
     QVERIFY(!card.isRunning);
     QCOMPARE(card.activeRate, 0);
 
-    // Real pw-metadata -n settings 0 clock.allowed-rates output
-    const QString pwOut = QStringLiteral(
+    const std::string pwOut =
         "Found \"settings\" metadata 31\n"
-        "update: id:0 key:'clock.allowed-rates' value:'[ 44100, 48000, 88200, 96000, 176400, 192000 ]' type:'Spa:String:JSON'\n");
-    const QList<int> pwRates = LinuxHardwareProbe::parsePipeWireAllowedRatesOutput(pwOut);
-    QCOMPARE(pwRates, (QList<int>{44100, 48000, 88200, 96000, 176400, 192000}));
-}
+        "update: id:0 key:'clock.allowed-rates' value:'[ 44100, 48000, 88200, 96000, 176400, 192000 ]' type:'Spa:String:JSON'\n";
+    const auto pwRates = me::LinuxHardwareProbe::parsePipeWireAllowedRatesOutput(pwOut);
+    QCOMPARE(pwRates, (std::vector<int>{44100, 48000, 88200, 96000, 176400, 192000}));
 
-void TestMusicCore::testWindowsWasapiHelpers() {
-    // Pure cross-platform sample rate negotiation & PCM label helpers
-    const QList<int> dacRates = {44100, 48000, 96000, 192000, 384000};
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(44100, dacRates), 44100);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(96000, dacRates), 96000);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(88200, dacRates), 96000);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(22050, dacRates), 44100);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(32000, dacRates), 96000); // exact 3x integer multiple
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(40000, dacRates), 44100); // nearest higher non-multiple
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(768000, dacRates), 384000);
+    const auto pactlVol = me::LinuxHardwareProbe::parsePactlVolumeOutput(
+        "Volume: front-left: 42598 /  65% / -11.24 dB,   front-right: 42598 /  65% / -11.24 dB");
+    QVERIFY(pactlVol.has_value());
+    QVERIFY(std::abs(*pactlVol - 0.65f) < 0.005f);
 
-    const QList<int> ratesWith88k = {44100, 48000, 88200, 96000, 176400, 192000};
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(44100, ratesWith88k), 44100);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(88200, ratesWith88k), 88200);
-    QCOMPARE(WindowsHardwareProbe::chooseBestSampleRate(22050, ratesWith88k), 44100);
+    const auto wpVol = me::LinuxHardwareProbe::parsePactlVolumeOutput("Volume: 0.42");
+    QVERIFY(wpVol.has_value());
+    QVERIFY(std::abs(*wpVol - 0.42f) < 0.005f);
 
-    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 32, true), QStringLiteral("F32_LE"));
-    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 32, false), QStringLiteral("S32_LE"));
-    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(32, 24, false), QStringLiteral("S24_IN_32"));
-    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(24, 24, false), QStringLiteral("S24_3LE"));
-    QCOMPARE(WindowsHardwareProbe::formatPcmSpecLabel(16, 16, false), QStringLiteral("S16_LE"));
-
-#ifdef HAVE_WINDOWS_AUDIO_ENGINE
-    // Live WASAPI enumeration smoke test on Windows (should never crash even without hardware audio)
-    const auto devs = WindowsHardwareProbe::enumerateDevices(false);
-    for (const auto &d : devs) {
-        QVERIFY(!d.id.isEmpty());
-        QVERIFY(!d.friendlyName.isEmpty());
-    }
+    QCOMPARE(me::LinuxHardwareProbe::parsePactlMuteOutput("Mute: yes"), std::optional<bool>(true));
+    QCOMPARE(me::LinuxHardwareProbe::parsePactlMuteOutput("Mute: no"), std::optional<bool>(false));
+    QCOMPARE(me::LinuxHardwareProbe::parsePactlMuteOutput("Volume: 0.50 [MUTED]"), std::optional<bool>(true));
 #endif
 }
 
 void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
-#ifndef HAVE_NATIVE_AUDIO_ENGINE
-    QSKIP("Native FFmpeg/SoXR audio engine not enabled on this platform");
+#ifndef HAVE_MUSIC_ENGINE_AUDIO
+    QSKIP("music-engine FFmpeg/SoXR audio library not linked in this build");
 #else
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
     const QString wavPath = tempDir.filePath(QStringLiteral("tone_44k.wav"));
 
-    // Write a valid 0.25-second 44.1 kHz 16-bit stereo PCM WAV file
     constexpr uint32_t sr = 44100;
     constexpr uint16_t ch = 2;
     constexpr uint16_t bits = 16;
-    constexpr uint32_t numFrames = sr / 4; // 11025 frames
+    constexpr uint32_t numFrames = sr / 4;
     constexpr uint32_t dataSize = numFrames * ch * (bits / 8);
 
     QFile wav(wavPath);
@@ -796,7 +781,7 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
     wav.write("WAVE", 4);
     wav.write("fmt ", 4);
     ds << static_cast<uint32_t>(16);
-    ds << static_cast<uint16_t>(1); // PCM
+    ds << static_cast<uint16_t>(1);
     ds << ch;
     ds << sr;
     ds << static_cast<uint32_t>(sr * ch * (bits / 8));
@@ -810,15 +795,14 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
     }
     wav.close();
 
-    FfmpegDecoder dec;
-    QString err;
-    QVERIFY2(dec.open(wavPath, &err), qPrintable(err));
+    me::FfmpegDecoder dec;
+    std::string err;
+    QVERIFY2(dec.open(wavPath.toStdString(), &err), err.c_str());
     QCOMPARE(dec.info().sampleRate, 44100);
     QCOMPARE(dec.info().channels, 2);
     QCOMPARE(dec.info().bitDepth, 16);
 
-    // Native S32 bit-exact decoding (no resampling)
-    QVERIFY(dec.configureOutput(44100, 2, FfmpegDecoder::OutputFormat::Int32, ResamplerQuality::SoXrVhq, &err));
+    QVERIFY(dec.configureOutput(44100, 2, me::FfmpegDecoder::OutputFormat::Int32, me::ResamplerQuality::SoXrVhq, &err));
     QVERIFY(!dec.isResampling());
 
     std::vector<int32_t> s32Buf(2048 * 2);
@@ -830,8 +814,7 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
     }
     QCOMPARE(totalFrames, static_cast<size_t>(numFrames));
 
-    // Seek + SoXR VHQ resampling 44.1 kHz -> 96 kHz
-    QVERIFY(dec.configureOutput(96000, 2, FfmpegDecoder::OutputFormat::Float32, ResamplerQuality::SoXrVhq, &err));
+    QVERIFY(dec.configureOutput(96000, 2, me::FfmpegDecoder::OutputFormat::Float32, me::ResamplerQuality::SoXrVhq, &err));
     QVERIFY(dec.isResampling());
     QVERIFY(dec.seekMs(0));
 
@@ -842,23 +825,14 @@ void TestMusicCore::testFfmpegDecoderAndSoXrResampling() {
         resampledFrames += n;
         if (n == 0) break;
     }
-    // 0.25s at 96 kHz ~= 24000 frames
     QVERIFY(resampledFrames > 23500 && resampledFrames < 24500);
 #endif
 }
 
 void TestMusicCore::testAsyncPortableSyncAndPathHelpers() {
-    // Verify drive-root / POSIX-root & cross-platform path helpers
-#ifdef Q_OS_WIN
-    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("M:/Artist/Song.flac"), QStringLiteral("M:/")));
-    QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("m:/Artist/Song.flac"), QStringLiteral("M:/")));
-    QVERIFY(!LibraryDatabase::isPathUnderFolder(QStringLiteral("N:/Artist/Song.flac"), QStringLiteral("M:/")));
-    QVERIFY(LibraryDatabase::pathsEqual(QStringLiteral("C:/Music/A.flac"), QStringLiteral("c:/music/a.flac")));
-#else
     QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("/Artist/Song.flac"), QStringLiteral("/")));
     QVERIFY(LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb/a.flac"), QStringLiteral("/mnt/usb")));
     QVERIFY(!LibraryDatabase::isPathUnderFolder(QStringLiteral("/mnt/usb2/a.flac"), QStringLiteral("/mnt/usb")));
-#endif
 
     // Verify async portable DB sync flushes cleanly without blocking
     QTemporaryDir tempDir;

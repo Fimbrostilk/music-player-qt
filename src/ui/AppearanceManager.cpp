@@ -247,13 +247,8 @@ AppearanceSettings AppearanceSettings::defaults() {
     AppearanceSettings cfg;
     cfg.themeMode = ThemeMode::System;
     cfg.accentColor = QColor();
-#ifdef Q_OS_WIN
-    cfg.fontFamily = QStringLiteral("0xProto Nerd Font");
-    cfg.fontPointSize = 9.5;
-#else
     cfg.fontFamily.clear();
     cfg.fontPointSize = 0.0;
-#endif
     cfg.language = QStringLiteral("auto");
     return cfg;
 }
@@ -276,14 +271,9 @@ AppearanceSettings AppearanceSettings::load() {
 
     if (s.contains(QStringLiteral("appearance/fontFamily"))) {
         cfg.fontFamily = s.value(QStringLiteral("appearance/fontFamily")).toString().trimmed();
-    } else if (s.contains(QStringLiteral("ui/windowsFontFamily"))) {
-        // Migrate legacy Windows font key cleanly
-        cfg.fontFamily = s.value(QStringLiteral("ui/windowsFontFamily")).toString().trimmed();
     }
     if (cfg.fontFamily == QStringLiteral("__system__")) {
         cfg.fontFamily.clear();
-    } else if (cfg.fontFamily == QStringLiteral("0xProto")) {
-        cfg.fontFamily = QStringLiteral("0xProto Nerd Font");
     }
 
     if (s.contains(QStringLiteral("appearance/fontPointSize"))) {
@@ -370,8 +360,8 @@ void AppearanceManager::apply(const AppearanceSettings &cfg) {
     }
     captureSystemDefaults();
 
-    // 1. Style: keep native Qt style (e.g., KDE Breeze on Linux, Windows11/Vista on Windows)
-    // unless the user explicitly selects the built-in Dark or Light Fusion theme.
+    // 1. Style: keep native Qt style (e.g., KDE Breeze on Linux)
+    // unless the user explicitly selects a built-in Fusion theme.
     if (cfg.themeMode == ThemeMode::System) {
         if (g_styleOverridden && !g_nativeStyleName.isEmpty()) {
             if (QStyle *nativeStyle = QStyleFactory::create(g_nativeStyleName)) {
@@ -399,7 +389,7 @@ void AppearanceManager::apply(const AppearanceSettings &cfg) {
         g_paletteOverridden = true;
     }
 
-    // 3. Font: untouched on Linux unless user chooses a custom font; 0xProto Nerd Font by default on Windows.
+    // 3. Font: untouched unless user chooses a custom font.
     if (cfg.fontFamily.isEmpty()) {
         if (g_fontOverridden) {
             app->setFont(g_nativeFont);

@@ -1,8 +1,6 @@
 #include "ui/MainWindow.h"
 
-#include "audio/AudioDsp.h"
-#include "audio/LinuxHardwareProbe.h"
-#include "audio/WindowsHardwareProbe.h"
+#include "audio/EngineAudioBridge.h"
 #include "core/LyricsParser.h"
 #include "core/MetadataReader.h"
 #include "ui/AppearanceManager.h"
@@ -157,9 +155,6 @@ MainWindow::MainWindow(QWidget *parent)
 #ifdef HAVE_MPRIS
     , m_mpris(new MprisService(m_player, this))
 #endif
-#ifdef HAVE_WINDOWS_SMTC
-    , m_smtc(new WindowsSmtcService(m_player, this))
-#endif
 {
     setWindowTitle(QStringLiteral("Music Player Qt"));
     setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
@@ -276,24 +271,12 @@ MainWindow::~MainWindow() {
 
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
-#ifdef HAVE_WINDOWS_SMTC
-    if (m_smtc && !m_smtc->isRegistered()) {
-        if (m_smtc->attachToWindow(static_cast<quintptr>(winId()))) {
-            statusBar()->showMessage(tr("Listo • Integrado con el Centro de Control de Windows"), 4000);
-        }
-    }
-#endif
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
     saveSettings();
     m_scanner->cancel();
     m_player->stop();
-#ifdef HAVE_WINDOWS_SMTC
-    if (m_smtc) {
-        m_smtc->detach();
-    }
-#endif
     if (m_trayIcon) {
         m_trayIcon->hide();
     }
@@ -1344,15 +1327,7 @@ void MainWindow::showAppearanceDialog() {
 
     auto *fontRow = new QHBoxLayout();
     auto *fontCombo = new QComboBox(fontGroup);
-#ifdef Q_OS_WIN
-    fontCombo->addItem(tr("0xProto Nerd Font (predeterminada)"), QStringLiteral("0xProto Nerd Font"));
-    fontCombo->addItem(QStringLiteral("JetBrains Mono"), QStringLiteral("JetBrains Mono"));
-    fontCombo->addItem(QStringLiteral("Fira Code"), QStringLiteral("Fira Code"));
-    fontCombo->addItem(QStringLiteral("IBM Plex Mono"), QStringLiteral("IBM Plex Mono"));
-    fontCombo->addItem(tr("Sistema (Windows)"), QString());
-#else
     fontCombo->addItem(tr("Sistema (nativo de Qt / KDE)"), QString());
-#endif
 
     auto ensureFontInCombo = [&](const QString &fam) {
         if (!fam.isEmpty() && fontCombo->findData(fam) < 0) {
@@ -2365,16 +2340,8 @@ void MainWindow::editTracksMetadata(const QList<Track> &tracks) {
 
     PlayerController::SuspendedMediaState suspendedState;
     MetadataEditorDialog dlg(tracks, m_hideScrollBars, this);
-#ifdef Q_OS_WIN
-    // Release QMediaPlayer's file handle right before TagLib writes (Windows forbids overwriting open files)
-    dlg.setBeforeSaveCallback([this, &suspendedState, &targetPaths]() {
-        suspendedState = m_player->suspendMediaForFileOperation(targetPaths);
-    });
-    dlg.setAfterSaveCallback([this, &suspendedState]() {
-        m_player->resumeMediaAfterFileOperation(suspendedState);
-        suspendedState = {};
-    });
-#endif
+    Q_UNUSED(suspendedState);
+    Q_UNUSED(targetPaths);
     if (dlg.exec() != QDialog::Accepted) return;
 
     const QList<Track> &updated = dlg.updatedTracks();
@@ -2801,7 +2768,6 @@ void MainWindow::updateAudioDeviceInfo() {
     if (m_player->isUsingNativeAudioEngine()) {
         const SignalPathInfo sp = m_player->signalPath();
         const AudioEngineSettings cfg = m_player->audioEngineSettings();
-        const bool isWindows = PlayerController::isWindowsAudioEngineAvailable();
 
         QString badge = sp.summaryBadge();
         if (badge.isEmpty()) {
@@ -2814,18 +2780,11 @@ void MainWindow::updateAudioDeviceInfo() {
                 bName = QStringLiteral("PipeWire Nativo%1")
                             .arg(cfg.pipewireTarget.isEmpty() ? QString() : QStringLiteral(" • ") + cfg.pipewireTarget);
                 break;
-            case AudioBackendType::WasapiExclusive:
-                bName = QStringLiteral("WASAPI Exclusivo");
-                break;
-            case AudioBackendType::WasapiShared:
-                bName = QStringLiteral("WASAPI Compartido");
-                break;
             case AudioBackendType::QtMultimedia:
                 bName = QStringLiteral("Qt Multimedia");
                 break;
             }
-            const bool bpEligible = (cfg.backend != AudioBackendType::WasapiShared) && cfg.bitPerfectMode;
-            badge = bpEligible ? (QStringLiteral("Bit-Perfect • ") + bName) : bName;
+            badge = cfg.bitPerfectMode ? (QStringLiteral("Bit-Perfect • ") + bName) : bName;
         }
 
         const QString srcStr = (sp.sourceSampleRate > 0)
@@ -2843,16 +2802,17 @@ void MainWindow::updateAudioDeviceInfo() {
                                         .arg(sp.hardwareBufferSize)
                                   : tr("En reposo / no detectado");
 
-        const bool bpRequested = (cfg.backend != AudioBackendType::WasapiShared) && cfg.bitPerfectMode;
         const QString statusLine = sp.isBitPerfect
                                        ? tr("<b>✓ Bit-Perfect verificado</b>")
-                                       : (bpRequested
+                                       : (cfg.bitPerfectMode
                                               ? tr("<b>Bit-Perfect solicitado</b>")
-                                              : (isWindows
-                                                     ? tr("Motor nativo Windows (%1)").arg(sp.backendName)
-                                                     : tr("Motor nativo Linux (%1)").arg(sp.backendName)));
+                                              : tr("Motor nativo Linux (%1)").arg(sp.backendName));
 
-        const QString hwVolLabel = isWindows ? tr("Hardware DAC (WASAPI)") : tr("Hardware DAC (ALSA)");
+        const QString volLabel = (cfg.backend == AudioBackendType::PipeWireNative)
+                                     ? tr("Sistema (PipeWire)")
+                                     : (cfg.volumeControlMode == VolumeControlMode::HardwareAlsa
+                                            ? tr("Hardware DAC (ALSA)")
+                                            : tr("Software 64-bit"));
         const QString tip = tr(
             "%1<br>"
             "Backend: %2<br>"
@@ -2868,9 +2828,7 @@ void MainWindow::updateAudioDeviceInfo() {
                                      hwStr.toHtmlEscaped(),
                                      sp.eqActive ? tr("Activo") : tr("Desactivado/Bypass"),
                                      cfg.gaplessPlayback ? tr("Activo") : tr("Desactivado"),
-                                     cfg.volumeControlMode == VolumeControlMode::HardwareAlsa
-                                         ? hwVolLabel
-                                         : tr("Software 64-bit"));
+                                     volLabel);
 
         if (m_audioDeviceBtn) {
             m_audioDeviceBtn->setText(badge);
@@ -2950,12 +2908,10 @@ void MainWindow::showAudioDeviceDialog() {
 
     AudioEngineSettings cfg = m_player->audioEngineSettings();
     const bool linuxAvailable = PlayerController::isLinuxAudioEngineAvailable();
-    const bool windowsAvailable = PlayerController::isWindowsAudioEngineAvailable();
     const bool nativeAvailable = PlayerController::isNativeAudioEngineAvailable();
-    const QList<AlsaCardInfo> alsaCards = linuxAvailable ? LinuxHardwareProbe::enumerateAlsaCards() : QList<AlsaCardInfo>{};
-    const QList<PipeWireSinkInfo> pwSinks = linuxAvailable ? LinuxHardwareProbe::enumeratePipeWireSinks() : QList<PipeWireSinkInfo>{};
-    const QList<int> pwAllowedRates = linuxAvailable ? LinuxHardwareProbe::queryPipeWireAllowedRates() : QList<int>{};
-    const QList<WasapiDeviceInfo> wasapiDevices = windowsAvailable ? WindowsHardwareProbe::enumerateDevices(true) : QList<WasapiDeviceInfo>{};
+    const QList<AlsaCardInfo> alsaCards = linuxAvailable ? EngineAudioBridge::enumerateAlsaCards() : QList<AlsaCardInfo>{};
+    const QList<PipeWireSinkInfo> pwSinks = linuxAvailable ? EngineAudioBridge::enumeratePipeWireSinks() : QList<PipeWireSinkInfo>{};
+    const QList<int> pwAllowedRates = linuxAvailable ? EngineAudioBridge::queryPipeWireAllowedRates() : QList<int>{};
     const auto qtDevices = m_player->availableAudioDevices();
 
     // =========================================================================
@@ -2976,12 +2932,6 @@ void MainWindow::showAudioDeviceDialog() {
         backendCombo->addItem(tr("ALSA Directo Exclusivo (hw:X,Y — acceso directo al DAC)"),
                               static_cast<int>(AudioBackendType::AlsaDirect));
     }
-    if (windowsAvailable) {
-        backendCombo->addItem(tr("WASAPI Compartido (EQ 64-bit, Gapless y SoXR)"),
-                              static_cast<int>(AudioBackendType::WasapiShared));
-        backendCombo->addItem(tr("WASAPI Exclusivo (Bit-Perfect directo al DAC)"),
-                              static_cast<int>(AudioBackendType::WasapiExclusive));
-    }
     backendCombo->addItem(tr("Qt Multimedia (compatibilidad estándar)"),
                           static_cast<int>(AudioBackendType::QtMultimedia));
     const int curBackendIdx = backendCombo->findData(static_cast<int>(cfg.backend));
@@ -3000,9 +2950,7 @@ void MainWindow::showAudioDeviceDialog() {
 
     auto *volModeCombo = new QComboBox(engineGroup);
     volModeCombo->addItem(tr("Software (DSP 64-bit)"), static_cast<int>(VolumeControlMode::Software));
-    volModeCombo->addItem(
-        windowsAvailable ? tr("Hardware / Endpoint del DAC (WASAPI)") : tr("Hardware del DAC (ALSA Mixer)"),
-        static_cast<int>(VolumeControlMode::HardwareAlsa));
+    volModeCombo->addItem(tr("Hardware del DAC (ALSA Mixer)"), static_cast<int>(VolumeControlMode::HardwareAlsa));
     volModeCombo->setCurrentIndex(volModeCombo->findData(static_cast<int>(cfg.volumeControlMode)));
 
     auto *resamplerCombo = new QComboBox(engineGroup);
@@ -3073,7 +3021,7 @@ void MainWindow::showAudioDeviceDialog() {
     spForm->addRow(tr("Fuente (archivo):"), spSourceLbl);
     spForm->addRow(tr("Procesamiento DSP:"), spDspLbl);
     spForm->addRow(tr("Salida del motor:"), spEngineOutLbl);
-    spForm->addRow(windowsAvailable ? tr("Hardware WASAPI:") : tr("DAC en kernel:"), spKernelHwLbl);
+    spForm->addRow(tr("DAC en kernel:"), spKernelHwLbl);
     spForm->addRow(tr("Capacidades del DAC:"), spCapsLbl);
     if (linuxAvailable) {
         spForm->addRow(tr("PipeWire allowed-rates:"), spPwRatesLbl);
@@ -3115,7 +3063,7 @@ void MainWindow::showAudioDeviceDialog() {
     eqEnableCheck->setChecked(cfg.eq.enabled);
     auto *presetCombo = new QComboBox(eqGroup);
     presetCombo->addItem(tr("Personalizado"));
-    const auto presets = AudioDsp::eqPresets();
+    const auto presets = EngineAudioBridge::eqPresets();
     for (auto it = presets.constBegin(); it != presets.constEnd(); ++it) {
         presetCombo->addItem(it.key());
     }
@@ -3260,18 +3208,6 @@ void MainWindow::showAudioDeviceDialog() {
             } else {
                 deviceCombo->setCurrentIndex(selectIdx);
             }
-        } else if (backend == AudioBackendType::WasapiShared || backend == AudioBackendType::WasapiExclusive) {
-            deviceCombo->addItem(tr("Predeterminado de Windows (WASAPI)"), QString());
-            int selectIdx = 0;
-            for (const auto &w : wasapiDevices) {
-                QString label = w.displayName();
-                if (w.isDefault) label += tr(" (Predeterminado)");
-                deviceCombo->addItem(label, w.id);
-                if (!cfg.wasapiDeviceId.isEmpty() && w.id == cfg.wasapiDeviceId) {
-                    selectIdx = deviceCombo->count() - 1;
-                }
-            }
-            deviceCombo->setCurrentIndex(selectIdx);
         } else {
             const QByteArray activeId = m_player->audioDevice().id();
             int selectIdx = 0;
@@ -3287,14 +3223,19 @@ void MainWindow::showAudioDeviceDialog() {
         }
 
         const bool isNative = (backend != AudioBackendType::QtMultimedia);
-        const bool canBitPerfect = isNative && (backend != AudioBackendType::WasapiShared);
-        bitPerfectCheck->setEnabled(canBitPerfect);
-        bitPerfectCheck->setToolTip(
-            backend == AudioBackendType::WasapiShared
-                ? tr("El modo Bit-Perfect requiere WASAPI Exclusivo para omitir el mezclador de Windows.")
-                : QString());
+        const bool isPipeWire = (backend == AudioBackendType::PipeWireNative);
+        bitPerfectCheck->setEnabled(isNative);
+        bitPerfectCheck->setToolTip(QString());
         gaplessCheck->setEnabled(isNative);
-        volModeCombo->setEnabled(isNative);
+        if (isPipeWire) {
+            volModeCombo->setItemText(1, tr("Sistema (PipeWire)"));
+            volModeCombo->setCurrentIndex(volModeCombo->findData(static_cast<int>(VolumeControlMode::HardwareAlsa)));
+            volModeCombo->setEnabled(false);
+        } else {
+            volModeCombo->setItemText(1, tr("Hardware del DAC (ALSA Mixer)"));
+            volModeCombo->setCurrentIndex(volModeCombo->findData(static_cast<int>(cfg.volumeControlMode)));
+            volModeCombo->setEnabled(isNative);
+        }
         resamplerCombo->setEnabled(isNative);
         eqGroup->setEnabled(isNative);
         rgGroup->setEnabled(isNative);
@@ -3304,7 +3245,6 @@ void MainWindow::showAudioDeviceDialog() {
     auto refreshSignalPathUi = [&]() {
         const auto backend = static_cast<AudioBackendType>(backendCombo->currentData().toInt());
         const bool bpActiveUi = (backend != AudioBackendType::QtMultimedia &&
-                                 backend != AudioBackendType::WasapiShared &&
                                  bitPerfectCheck->isChecked());
         bpNoticeLbl->setVisible(bpActiveUi);
 
@@ -3341,18 +3281,14 @@ void MainWindow::showAudioDeviceDialog() {
             spDspLbl->setText(
                 linuxAvailable
                     ? tr("Desactivado (usar PipeWire Nativo o ALSA Directo para EQ/Bit-Perfect)")
-                    : (windowsAvailable
-                           ? tr("Desactivado (usar WASAPI Compartido o WASAPI Exclusivo para EQ/Bit-Perfect)")
-                           : tr("Reproducción directa mediante Qt Multimedia (FFmpeg)")));
+                    : tr("Reproducción directa mediante Qt Multimedia (FFmpeg)"));
             spKernelHwLbl->setText(tr("Gestionado por el sistema operativo"));
         } else {
             if (sp.isBitPerfect) {
                 spStatusLbl->setText(tr("✓ BIT-PERFECT VERIFICADO — Señal íntegra sin alteración hasta el DAC"));
             } else if (m_player->isPlaying()) {
                 QStringList reasons;
-                if (backend == AudioBackendType::WasapiShared) {
-                    reasons << tr("Mezclador compartido de Windows");
-                } else if (!sp.bitPerfectRequested) {
+                if (!sp.bitPerfectRequested) {
                     reasons << tr("Modo Bit-Perfect desactivado");
                 }
                 if (sp.eqActive) reasons << tr("EQ activo");
@@ -3379,8 +3315,10 @@ void MainWindow::showAudioDeviceDialog() {
                 if (sp.replayGainActive) {
                     dspParts << tr("ReplayGain (%1)").arg(formatDb(sp.appliedReplayGainDb));
                 }
-                dspParts << (sp.hardwareMixerActive ? tr("Volumen Hardware DAC")
-                                                    : tr("Volumen Software 64-bit"));
+                dspParts << (backend == AudioBackendType::PipeWireNative
+                                 ? tr("Volumen del sistema (PipeWire)")
+                                 : (sp.hardwareMixerActive ? tr("Volumen Hardware DAC")
+                                                           : tr("Volumen Software 64-bit")));
             }
             if (sp.resamplingActive) {
                 dspParts << tr("Resampling: %1").arg(sp.resamplerLabel);
@@ -3413,46 +3351,11 @@ void MainWindow::showAudioDeviceDialog() {
             } else if (sp.hardwareDetected) {
                 spKernelHwLbl->setText(tr("DAC detectado (en reposo / cerrado)"));
             } else {
-                spKernelHwLbl->setText(
-                    windowsAvailable
-                        ? tr("Sin stream WASAPI abierto (en espera)")
-                        : tr("Sin stream PCM abierto en /proc/asound"));
+                spKernelHwLbl->setText(tr("Sin stream PCM abierto en /proc/asound"));
             }
 
             // Show selected DAC hardware capabilities
-            if (backend == AudioBackendType::WasapiShared || backend == AudioBackendType::WasapiExclusive) {
-                const QString selectedId = deviceCombo->currentData().toString();
-                const WasapiDeviceInfo *matchedWasapi = nullptr;
-                for (const auto &w : wasapiDevices) {
-                    if ((!selectedId.isEmpty() && w.id == selectedId) ||
-                        (selectedId.isEmpty() && w.isDefault)) {
-                        matchedWasapi = &w;
-                        break;
-                    }
-                }
-                if (!matchedWasapi && !wasapiDevices.isEmpty()) {
-                    matchedWasapi = &wasapiDevices.first();
-                }
-                if (matchedWasapi) {
-                    QStringList rList;
-                    for (int r : matchedWasapi->supportedExclusiveRates) rList << formatSampleRateKHz(r);
-                    spCapsLbl->setText(
-                        tr("%1\nModo Compartido (Windows): %2 • %3 • %4\nFormatos Exclusivos PCM: %5\nFrecuencias Exclusivas nativas: %6\nVolumen Endpoint/Hardware: %7")
-                            .arg(matchedWasapi->friendlyName,
-                                 formatSampleRateKHz(matchedWasapi->mixSampleRate),
-                                 matchedWasapi->mixFormatLabel,
-                                 formatChannelsLabel(matchedWasapi->mixChannels),
-                                 matchedWasapi->supportedExclusiveFormats.isEmpty()
-                                     ? tr("No disponible / deshabilitado en Windows")
-                                     : matchedWasapi->supportedExclusiveFormats.join(QStringLiteral(", ")),
-                                 rList.isEmpty()
-                                     ? tr("No disponible")
-                                     : rList.join(QStringLiteral(", ")),
-                                 matchedWasapi->hasHardwareVolume ? tr("Compatible (IAudioEndpointVolume)") : tr("No detectado")));
-                } else {
-                    spCapsLbl->setText(tr("No se detectaron dispositivos WASAPI activos."));
-                }
-            } else {
+            {
                 QString capsText = tr("Sin datos de hardware USB/ALSA para esta salida.");
                 const AlsaCardInfo *matchedCard = nullptr;
                 if (backend == AudioBackendType::AlsaDirect) {
@@ -3472,7 +3375,7 @@ void MainWindow::showAudioDeviceDialog() {
                         }
                     }
                     if (!matchedCard && !alsaCards.isEmpty()) {
-                        if (auto active = LinuxHardwareProbe::findActiveHardwareCard(sinkName)) {
+                        if (auto active = EngineAudioBridge::findActiveHardwareCard(sinkName)) {
                             for (const auto &c : alsaCards) {
                                 if (c.cardIndex == active->cardIndex && c.deviceIndex == active->deviceIndex) {
                                     matchedCard = &c;
@@ -3530,8 +3433,6 @@ void MainWindow::showAudioDeviceDialog() {
                     break;
                 }
             }
-        } else if (cfg.backend == AudioBackendType::WasapiShared || cfg.backend == AudioBackendType::WasapiExclusive) {
-            cfg.wasapiDeviceId = deviceCombo->currentData().toString();
         } else {
             const int idx = deviceCombo->currentIndex();
             if (idx >= 0 && idx < qtDevices.size()) {
@@ -3542,7 +3443,9 @@ void MainWindow::showAudioDeviceDialog() {
 
         cfg.bitPerfectMode = bitPerfectCheck->isChecked();
         cfg.gaplessPlayback = gaplessCheck->isChecked();
-        cfg.volumeControlMode = static_cast<VolumeControlMode>(volModeCombo->currentData().toInt());
+        if (cfg.backend != AudioBackendType::PipeWireNative) {
+            cfg.volumeControlMode = static_cast<VolumeControlMode>(volModeCombo->currentData().toInt());
+        }
         cfg.resamplerQuality = static_cast<ResamplerQuality>(resamplerCombo->currentData().toInt());
 
         cfg.eq.enabled = eqEnableCheck->isChecked();
@@ -3610,7 +3513,7 @@ void MainWindow::showAudioDeviceDialog() {
             bandSliders[i]->setValue(0);
             bandValLabels[i]->setText(formatDb(0.0));
         }
-        presetCombo->setCurrentText(QStringLiteral("Plano (Flat)"));
+        presetCombo->setCurrentText(QStringLiteral("Flat"));
         updatingUi = false;
         applySettingsFromUi();
     });
@@ -3647,29 +3550,15 @@ void MainWindow::showAudioDeviceDialog() {
 }
 
 void MainWindow::showAboutDialog() {
-#ifdef Q_OS_WIN
-    const QString aboutHtml = tr(
-        "<h3>Music Player Qt 1.6</h3>"
-        "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets para Windows.</p>"
-        "<p>Incluye motor audiófilo nativo <b>WASAPI Compartido y Exclusivo</b>, modo <b>Bit-Perfect</b>, "
-        "reproducción <b>Gapless</b>, resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), "
-        "ReplayGain, control de volumen Endpoint/Hardware del DAC y monitor de ruta de señal en vivo.</p>"
-        "<p>Incluye biblioteca SQLite con base de datos portable (<code>.music-player-qt.db</code>), "
-        "escaneo en segundo plano, editor de metadatos con TagLib 2, explorador de carpetas, "
-        "playlists M3U, letras sincronizadas (.lrc), visualizador FFT, temas populares de KDE Plasma "
-        "(Breeze Dark/Light, Catppuccin, Nordic, Dracula, Sweet, Gruvbox, Tokyo Night), color de acento personalizable "
-        "y fuentes Open Source integradas (<b>0xProto Nerd Font</b>, JetBrains Mono, Fira Code e IBM Plex Mono).</p>");
-#else
     const QString aboutHtml = tr(
         "<h3>Music Player Qt 1.6</h3>"
         "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
-        "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa), "
+        "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa y volumen sincronizado con el sistema), "
         "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
         "resampling <b>SoXR VHQ 28-bit</b>, ecualizador gráfico de 10 bandas (64-bit), ReplayGain, "
-        "control de volumen por hardware del DAC y monitor de ruta de señal en vivo.</p>"
+        "control de volumen por hardware del DAC y monitor de ruta de señal en vivo (powered by <code>music-engine</code>).</p>"
         "<p>Incluye además biblioteca SQLite con escaneo en segundo plano, TagLib, playlists M3U, "
         "MPRIS2, letras sincronizadas (.lrc), visualizador FFT y opciones de apariencia, temas populares de KDE Plasma e idioma.</p>");
-#endif
     QMessageBox::about(this, tr("Acerca de Music Player Qt"), aboutHtml);
 }
 

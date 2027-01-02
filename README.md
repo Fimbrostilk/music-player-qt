@@ -3,12 +3,12 @@
 [![Release](https://img.shields.io/github/v/release/Fimbrostilk/music-player-qt?style=flat-square&color=8e5ce6)](https://github.com/Fimbrostilk/music-player-qt/releases)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square)](https://en.cppreference.com/w/cpp/20)
 [![Qt 6](https://img.shields.io/badge/Qt-6-41CD52?style=flat-square)](https://www.qt.io/)
-[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-3daee9?style=flat-square)](https://github.com/Fimbrostilk/music-player-qt/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Android-3daee9?style=flat-square)](https://github.com/Fimbrostilk/music-player-qt/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for **Linux** (KDE Plasma native) and **Windows** (portable).
+A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for **Linux (KDE Plasma)**, powered by the shared **`music-engine`** C++20 audio core.
 
-Built with zero Electron overhead, a unified native **Bit-Perfect** audio engine (**PipeWire / ALSA Direct** on Linux, **WASAPI Shared & Exclusive** on Windows), a **portable self-contained library database** that travels with your drives, a **Dolphin-style folder browser**, a built-in **TagLib 2 batch metadata editor**, synced `.lrc` lyrics, live FFT visualizer, and popular **KDE Plasma themes**.
+> **Looking for Windows 11?** Windows 11 is now served by a dedicated native **WinUI 3** companion app (`music-player-winui`) sharing the exact same `music-engine` core and `.music-player-qt.db` portable library database format.
 
 ![Music Player Qt — Albums view, Now Playing & live FFT Spectrum + Wave visualizer](screenshots/windows-main-2.png)
 
@@ -63,10 +63,10 @@ Built with zero Electron overhead, a unified native **Bit-Perfect** audio engine
 
 ## Downloads (Releases)
 
-Grab the latest prebuilt binaries from the [Releases](https://github.com/Fimbrostilk/music-player-qt/releases) page:
+Grab the latest prebuilt binary from the [Releases](https://github.com/Fimbrostilk/music-player-qt/releases) page:
 
 - **Linux (`x86_64` AppImage)**: `music-player-qt-vX.Y.Z-linux-x86_64.AppImage` — run `chmod +x` and launch.
-- **Windows (`x64` Portable ZIP)**: `music-player-qt-vX.Y.Z-windows-x64.zip` — extract anywhere and run `music-player-qt.exe` (self-contained, no installer required).
+- **Windows 11**: use the native WinUI 3 app (`music-player-winui`, portable & MSIX).
 
 ---
 
@@ -99,7 +99,7 @@ Accessible via *Playback → Audio Engine, DAC & Equalizer...*, the status bar b
 Open *View → Appearance...* (live preview with instant rollback on cancel):
 - **Themes**: *System (native — recommended on Linux/KDE)*, **Breeze Dark (KDE Plasma)**, **Breeze Light (KDE Plasma)**, **Catppuccin Mocha**, **Catppuccin Latte**, **Nordic (Nord)**, **Dracula**, **Sweet (KDE Plasma)**, **Gruvbox Dark**, **Tokyo Night**, *Dark (Fusion)*, and *Light (Fusion)*.
 - **Accent Color**: keep the system/theme default, pick from 7 presets, or choose any custom color with automatic WCAG contrast calculation.
-- **Typography & Icons**: on Linux, system fonts and icon themes stay untouched by default; on Windows, the app bundles SIL OFL 1.1 Open Source fonts (**0xProto Nerd Font** default, *JetBrains Mono*, *Fira Code*, *IBM Plex Mono*) and renders crisp HiDPI palette-adaptive icons from `0xProto Nerd Font`.
+- **Typography & Icons**: uses your native system fonts and icon theme (e.g., KDE Breeze) by default, with an optional custom font picker.
 - **Languages**: **English** and **Español** (automatic OS locale detection or manual switch from *View → Language*).
 
 ### Lyrics & Live FFT Visualizer
@@ -120,26 +120,10 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ./build/music-player-qt
 ```
 
-### Windows (MSYS2 UCRT64)
-Install [MSYS2](https://www.msys2.org/) and run the following inside an **MSYS2 UCRT64** shell:
-
-```bash
-pacman -Sy --needed \
-  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
-  mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-qt6-base \
-  mingw-w64-ucrt-x86_64-qt6-multimedia mingw-w64-ucrt-x86_64-qt6-svg \
-  mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-taglib \
-  mingw-w64-ucrt-x86_64-ffmpeg
-
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
-./build/music-player-qt.exe
-```
+> **Note:** On Windows 11, use the native WinUI 3 companion repo (`music-player-winui`).
 
 ---
 
 ## License
 
-This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.  
-Bundled Windows fonts (*0xProto Nerd Font*, *JetBrains Mono*, *Fira Code*, and *IBM Plex Mono*) are distributed under the **SIL Open Font License 1.1** — see [resources/fonts/LICENSES.txt](resources/fonts/LICENSES.txt).
+This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
