@@ -23,7 +23,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));
-    app.setApplicationVersion(QStringLiteral("1.6.0"));
+    app.setApplicationVersion(QStringLiteral("2.0.0"));
     app.setOrganizationName(QStringLiteral("music-player-qt"));
     app.setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
 
@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("music-player-qt"));
     app.setApplicationDisplayName(QStringLiteral("Music Player Qt"));
-    app.setApplicationVersion(QStringLiteral("1.6.0"));
+    app.setApplicationVersion(QStringLiteral("2.0.0"));
     app.setOrganizationName(QStringLiteral("music-player-qt"));
     app.setWindowIcon(QIcon(QStringLiteral(":/app_icon.svg")));
 

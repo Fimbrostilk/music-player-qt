@@ -6,9 +6,9 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Android-3daee9?style=flat-square)](https://github.com/Fimbrostilk/music-player-qt/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
-A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for **Linux (KDE Plasma)**, powered by the shared **`music-engine`** C++20 audio core.
+A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for **Linux (KDE Plasma)**, powered by the shared **[music-engine](https://github.com/Fimbrostilk/music-engine)** C++20 audio core.
 
-> **Looking for Windows 11?** Windows 11 is now served by a dedicated native **WinUI 3** companion app (`music-player-winui`) sharing the exact same `music-engine` core and `.music-player-qt.db` portable library database format.
+> **Looking for Windows 11?** Windows 11 is now served by a dedicated native **WinUI 3** companion app (**[music-player-winui](https://github.com/Fimbrostilk/music-player-winui)**) sharing the exact same `music-engine` core and `.music-player-qt.db` portable library database format.
 
 ![Music Player Qt — Albums view, Now Playing & live FFT Spectrum + Wave visualizer](screenshots/windows-main-2.png)
 
@@ -66,7 +66,7 @@ A fast, lightweight, native **C++20 & Qt 6 Widgets** audiophile music player for
 Grab the latest prebuilt binary from the [Releases](https://github.com/Fimbrostilk/music-player-qt/releases) page:
 
 - **Linux (`x86_64` AppImage)**: `music-player-qt-vX.Y.Z-linux-x86_64.AppImage` — run `chmod +x` and launch.
-- **Windows 11**: use the native WinUI 3 app (`music-player-winui`, portable & MSIX).
+- **Windows 11**: use the native WinUI 3 app ([music-player-winui](https://github.com/Fimbrostilk/music-player-winui), portable & MSIX).
 
 ---
 
@@ -120,7 +120,7 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ./build/music-player-qt
 ```
 
-> **Note:** On Windows 11, use the native WinUI 3 companion repo (`music-player-winui`).
+> **Note:** On Windows 11, use the native WinUI 3 companion repo ([music-player-winui](https://github.com/Fimbrostilk/music-player-winui)).
 
 ---
 

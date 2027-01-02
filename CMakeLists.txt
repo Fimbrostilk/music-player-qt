@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(music-player-qt VERSION 1.6.0 LANGUAGES CXX)
+project(music-player-qt VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,7 @@ if(NOT ANDROID)
         FetchContent_Declare(
             music_engine
             GIT_REPOSITORY https://github.com/Fimbrostilk/music-engine.git
-            GIT_TAG main
+            GIT_TAG v1.0.0
         )
         FetchContent_MakeAvailable(music_engine)
     endif()

@@ -3551,7 +3551,7 @@ void MainWindow::showAudioDeviceDialog() {
 
 void MainWindow::showAboutDialog() {
     const QString aboutHtml = tr(
-        "<h3>Music Player Qt 1.6</h3>"
+        "<h3>Music Player Qt 2.0</h3>"
         "<p>Reproductor de música nativo en C++20 y Qt 6 Widgets integrado con KDE Plasma.</p>"
         "<p>En Linux incluye motor audiófilo nativo con <b>PipeWire</b> (frecuencia dinámica nativa y volumen sincronizado con el sistema), "
         "<b>ALSA Directo Exclusivo (hw:X,Y)</b>, modo <b>Bit-Perfect</b>, reproducción <b>Gapless</b>, "
